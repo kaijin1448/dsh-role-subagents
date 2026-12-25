@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply } from '../lib/tools.js'
+import { apply, makeTool, isTransientRoleError } from '../lib/tools.js'
+import { createStore, ROLE_DEFS } from '../lib/store.js'
+
+function completedResult(text) {
+  return { stopReason: 'completed', output: [{ type: 'text', text }] }
+}
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rsmodels-tools-'))
 try {
@@ -14,11 +19,15 @@ try {
     subagents: {
       async startActivation(spec) {
         calls.push(spec)
-        return { name: 'agent-test-' + calls.length }
+        return {
+          name: 'agent-test-' + calls.length,
+          result: Promise.resolve(completedResult('FINAL REPORT #' + calls.length)),
+          async dispose() {},
+        }
       },
     },
   }
-  apply(fakeCtx, { dataDir: dir })
+  apply(fakeCtx, { dataDir: dir, retryDelaysMs: [5, 5] })
   assert.equal(registered.length, 3)
   assert.deepEqual(registered.map((t) => t.name), ['subagent_plan', 'subagent_exec', 'subagent_verify'])
   for (const t of registered) {
@@ -28,29 +37,38 @@ try {
     assert.equal(t.parameters.properties.provider, undefined)
     assert.equal(t.parameters.properties.model, undefined)
     assert.equal(t.parameters.properties.reasoning_effort, undefined)
+    assert.equal(t.timeoutMs, undefined, 'no host tool-level timeout on long synchronous worker runs')
+    assert.match(t.description, /SYNCHRONOUS/)
+    assert.match(t.description, /never call wait_agent/i)
     assert.equal(t.output.schema.type, 'object')
-    const rendered = t.output.render({}, { kind: 'activation', name: 'x', text: 'hello' })
+    const rendered = t.output.render({}, { kind: 'completed', name: 'x', text: 'hello' })
     assert.equal(rendered[0].text, 'hello')
   }
 
-  const parent = { model: { current: () => ({ provider: 'example-provider', model: 'example-model', reasoningEffort: 'xhigh' }) } }
+  const parent = { model: { current: () => ({ provider: 'example-provider', model: 'example-model', reasoningEffort: 'xhigh' }) }, session: { header: { delegationDepth: 0 } } }
   const r1 = await registered[0].execute({ description: 'plan task', prompt: 'do plan' }, { agent: parent, signal: undefined })
-  assert.equal(r1.name, 'agent-test-1')
+  assert.equal(r1.kind, 'completed')
+  assert.ok(r1.text.includes('FINAL REPORT #1'), 'returns child final report synchronously in tool text')
   assert.equal(calls[0].agentPreset, 'orch-plan')
-  assert.equal(calls[0].delivery, 'parent')
+  assert.equal(calls[0].delivery, 'caller', 'caller delivery suppresses mid-run/settlement message spam to root model')
+  assert.equal(calls[0].maxDepth, 1, 'child at depth 1 capped so it cannot spawn grandchildren')
   assert.equal(calls[0].provider, 'spawn')
-  // default inherit + default effort follows current parent route
-  assert.deepEqual(calls[0].agentOptions, { provider: 'example-provider', model: 'example-model' })
+  assert.ok(calls[0].prompt[0].text.includes('EXECUTION CONTRACT'), 'prompt includes fresh-worker execution contract')
+  assert.match(calls[0].prompt[0].text, /ignore any "Shared task planning"/i, 'contract counters Timeline ID chase')
+  // default inherit + default effort follows current parent route, plus maxTokens cap
+  assert.deepEqual(calls[0].agentOptions, { provider: 'example-provider', model: 'example-model', maxTokens: 32768 })
 
   const cfgFile = path.join(dir, 'roles.json')
   const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
   raw.roles.exec = { provider: 'second-provider', model: 'second-model', reasoningEffort: 'low' }
   fs.writeFileSync(cfgFile, JSON.stringify(raw, null, 2), 'utf8')
 
-  await registered[1].execute({ description: 'exec task', prompt: 'implement slice 1', name: 'exec-s1' }, { agent: parent })
+  const r2 = await registered[1].execute({ description: 'exec task', prompt: 'implement slice 1', name: 'exec-s1' }, { agent: parent })
+  assert.equal(r2.kind, 'completed')
   assert.equal(calls[1].agentPreset, 'orch-exec')
-  assert.equal(calls[1].name, 'exec-s1')
-  assert.deepEqual(calls[1].agentOptions, { provider: 'second-provider', model: 'second-model', reasoningEffort: 'low' })
+  assert.equal(calls[1].name, undefined, 'caller delivery uses auto catalog name so retries never collide on reserved names')
+  assert.equal(calls[1].label, 'exec task', 'label preserved for UI display')
+  assert.deepEqual(calls[1].agentOptions, { provider: 'second-provider', model: 'second-model', reasoningEffort: 'low', maxTokens: 32768 })
 
   // specific model + default effort omits reasoningEffort
   const raw2 = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
@@ -58,7 +76,7 @@ try {
   fs.writeFileSync(cfgFile, JSON.stringify(raw2, null, 2), 'utf8')
   await registered[2].execute({ description: 'verify task', prompt: 'run tests' }, { agent: parent })
   assert.equal(calls[2].agentPreset, 'orch-verify')
-  assert.deepEqual(calls[2].agentOptions, { provider: 'second-provider', model: 'verify-model' })
+  assert.deepEqual(calls[2].agentOptions, { provider: 'second-provider', model: 'verify-model', maxTokens: 32768 })
 
   // Merged verify tool with optional mode parameter sharing verify's model & effort settings
   assert.deepEqual(registered[2].parameters.properties.mode.enum, ['verify', 'reverse'])
@@ -68,18 +86,137 @@ try {
   fs.writeFileSync(cfgFile, JSON.stringify(raw3, null, 2), 'utf8')
   await registered[2].execute({ description: 'normal check', prompt: 'check criteria' }, { agent: parent })
   assert.equal(calls[3].agentPreset, 'orch-verify')
-  assert.deepEqual(calls[3].agentOptions, { provider: 'second-provider', model: 'shared-verify-model', reasoningEffort: 'xhigh' })
+  assert.deepEqual(calls[3].agentOptions, { provider: 'second-provider', model: 'shared-verify-model', reasoningEffort: 'xhigh', maxTokens: 32768 })
   assert.ok(!calls[3].prompt[0].text.includes('MODE: REVERSE VERIFICATION'), 'default mode omits reverse brief')
 
   await registered[2].execute({ description: 'reverse check', prompt: 'try to falsify', mode: 'reverse' }, { agent: parent })
   assert.equal(calls[4].agentPreset, 'orch-verify')
-  assert.deepEqual(calls[4].agentOptions, { provider: 'second-provider', model: 'shared-verify-model', reasoningEffort: 'xhigh' }, 'reverse mode uses verify card model & effort')
+  assert.deepEqual(calls[4].agentOptions, { provider: 'second-provider', model: 'shared-verify-model', reasoningEffort: 'xhigh', maxTokens: 32768 }, 'reverse mode uses verify card model & effort')
   assert.ok(calls[4].prompt[0].text.includes('MODE: REVERSE VERIFICATION'), 'reverse mode brief hard-injected by tool code')
   assert.ok(calls[4].prompt[0].text.includes('VERDICT: PASS'), 'reverse brief uses unified VERDICT contract')
   assert.ok(calls[4].prompt[0].text.includes('try to falsify'), 'original prompt preserved after injected brief')
 
   fakeCtx.subagents.startActivation = async () => { throw new Error('model not found') }
   await assert.rejects(() => registered[0].execute({ description: 'd', prompt: 'p' }, { agent: parent }), /设置 → 编排模式.*model not found/)
+
+  // --- Synchronous blocking + concurrency behavior ---
+  {
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    const deferreds = []
+    const concurrentStarts = []
+    const ctx2 = {
+      logger: { warn() {} },
+      subagents: {
+        async startActivation() {
+          let resolveFn
+          const p = new Promise((res) => { resolveFn = res })
+          deferreds.push(resolveFn)
+          concurrentStarts.push(deferreds.length)
+          return { name: 'conc-' + deferreds.length, result: p, async dispose() {} }
+        },
+      },
+    }
+    const tool = makeTool(ctx2, store, 'exec', ROLE_DEFS.exec, { retryDelaysMs: [1] })
+    let finished1 = false
+    let finished2 = false
+    const p1 = tool.execute({ description: 'slice A', prompt: 'do A' }, { agent: parent }).then((r) => { finished1 = true; return r })
+    const p2 = tool.execute({ description: 'slice B', prompt: 'do B' }, { agent: parent }).then((r) => { finished2 = true; return r })
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(concurrentStarts.length, 2, 'both subagent_exec calls start concurrently without waiting for each other')
+    assert.equal(finished1 || finished2, false, 'execute calls stay pending until worker result settles')
+    deferreds[1](completedResult('B report done'))
+    const rB = await p2
+    assert.equal(finished2, true)
+    assert.equal(finished1, false, 'slice A still pending independently')
+    assert.ok(rB.text.includes('B report done'))
+    deferreds[0](completedResult('A report done'))
+    const rA = await p1
+    assert.ok(rA.text.includes('A report done'))
+  }
+
+  // --- Transient gateway 400/ECONNRESET retry inside tool (no root re-dispatch) ---
+  {
+    assert.equal(isTransientRoleError('example-gateway API error (400): {"message":"Upstream request failed","type":"upstream_error"}'), true)
+    assert.equal(isTransientRoleError('Connection error.: read ECONNRESET'), true)
+    assert.equal(isTransientRoleError('pi-ai stream idle timeout after 300000ms'), true)
+    assert.equal(isTransientRoleError('model not found'), false)
+
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    let n = 0
+    const retryCtx = {
+      logger: { warn() {} },
+      subagents: {
+        async startActivation() {
+          n++
+          if (n === 1) {
+            return {
+              name: 'flaky-1',
+              result: Promise.resolve({
+                stopReason: 'error',
+                diagnostic: 'example-gateway API error (400): {"message":"Upstream request failed","type":"upstream_error"}',
+                output: [{ type: 'text', text: 'partial findings before 400' }],
+              }),
+              async dispose() {},
+            }
+          }
+          return { name: 'flaky-2', result: Promise.resolve(completedResult('recovered final report')), async dispose() {} }
+        },
+      },
+    }
+    const tool = makeTool(retryCtx, store, 'exec', ROLE_DEFS.exec, { retryDelaysMs: [10, 10] })
+    const r = await tool.execute({ description: 'flaky task', prompt: 'do it' }, { agent: parent })
+    assert.equal(r.kind, 'completed', 'transient gateway 400 is retried internally until success')
+    assert.equal(n, 2, 'exactly one retry needed')
+    assert.ok(r.text.includes('recovered final report') && r.text.includes('第 2 次尝试'))
+  }
+
+  // --- Non-transient child failure: no blind retry, returns structured error with partial progress ---
+  {
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    let n = 0
+    const failCtx = {
+      logger: { warn() {} },
+      subagents: {
+        async startActivation() {
+          n++
+          return {
+            name: 'fail-' + n,
+            result: Promise.resolve({ stopReason: 'error', diagnostic: 'tool parameter schema rejected by validator', output: [{ type: 'text', text: 'partial state: edited Foo.cs' }] }),
+            async dispose() {},
+          }
+        },
+      },
+    }
+    const tool = makeTool(failCtx, store, 'exec', ROLE_DEFS.exec, { retryDelaysMs: [1, 1] })
+    const r = await tool.execute({ description: 'bad task', prompt: 'do it' }, { agent: parent })
+    assert.equal(r.kind, 'error')
+    assert.equal(n, 1, 'non-transient failure is not retried blindly')
+    assert.ok(r.text.includes('partial state: edited Foo.cs') && r.text.includes('不要'))
+  }
+
+  // --- Abort during running child cascades dispose and rejects with AbortError ---
+  {
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    let disposeCount = 0
+    const ac = new AbortController()
+    const abortCtx = {
+      logger: { warn() {} },
+      subagents: {
+        async startActivation() {
+          return {
+            name: 'long-run',
+            result: new Promise(() => {}),
+            async dispose() { disposeCount++ },
+          }
+        },
+      },
+    }
+    const tool = makeTool(abortCtx, store, 'exec', ROLE_DEFS.exec, { retryDelaysMs: [10] })
+    const p = tool.execute({ description: 'slow', prompt: 'slow' }, { agent: parent, signal: ac.signal })
+    setTimeout(() => ac.abort(), 20)
+    await assert.rejects(() => p, (e) => e && e.name === 'AbortError')
+    assert.ok(disposeCount >= 1, 'aborting parent signal disposes the running child activation')
+  }
 
   console.log('tools.test.mjs PASS')
 } finally {

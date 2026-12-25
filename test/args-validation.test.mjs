@@ -11,7 +11,14 @@ try {
     logger: { info() {}, warn() {} },
     tools: { register() {} },
     subagents: {
-      async startActivation(spec) { calls.push(spec); return { name: 'spawn-' + calls.length } },
+      async startActivation(spec) {
+        calls.push(spec)
+        return {
+          name: 'spawn-' + calls.length,
+          result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'ok' }] }),
+          async dispose() {},
+        }
+      },
     },
   }
   apply(fakeCtx, { dataDir: dir })

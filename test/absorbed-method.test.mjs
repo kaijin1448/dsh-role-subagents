@@ -18,9 +18,10 @@ function personaOf(preset) {
   const p = buildOrchestratorPreset()
   const text = personaOf(p)
   assert.ok(text.includes('## Bounded sizing and fast verification'), 'orchestrator has bounded sizing section')
-  assert.ok(text.includes('## Verification modes (criteria vs reverse)') && text.includes('mode') && text.includes('subagent_verify'), 'orchestrator has merged verification modes section')
-  assert.ok(text.includes('Default for code behavior changes') && text.includes('3-5 concrete falsifiable propositions'), 'code behavior changes default to reverse mode with 3-5 falsifiable propositions')
-  assert.equal(text.includes('Default / `mode: "verify"`: closed-criteria'), false, 'old default-to-verify rule removed')
+  assert.ok(text.includes('## Verification modes (criteria vs reverse') && text.includes('mode') && text.includes('subagent_verify'), 'orchestrator has merged verification modes section')
+  assert.ok(text.includes('Default for routine code behavior changes') && text.includes('mode: "verify"'), 'routine code behavior changes default to fast closed-criteria verify mode')
+  assert.ok(text.includes('Use `mode: "reverse"` ONLY when') && text.includes('3-5 concrete falsifiable propositions'), 'reverse mode reserved for high-risk / explicit / disputed cases with falsifiable propositions')
+  assert.ok(/synchronous/i.test(text) && /never call wait_agent/i.test(text), 'orchestrator taught synchronous role tools and never to poll wait_agent')
   assert.equal(text.includes('subagent_reverse'), false, 'orchestrator prompt never references removed subagent_reverse tool')
   assert.ok(text.includes('ONE bounded analysis pass'), 'bounded analysis pass stated')
   assert.ok(text.includes('smallest independently verifiable'), 'slice granularity rule stated')
@@ -40,6 +41,15 @@ function personaOf(preset) {
   assert.ok(planText.includes('smallest independently verifiable'), 'plan slice granularity stated')
   assert.ok(planText.includes('Do not modify business source files'), 'plan read-only business boundary preserved')
   assert.ok(planText.includes('Do not delegate the work further'), 'plan no-recursive-delegation preserved')
+  assert.ok(planText.includes('15–20 tool calls'), 'plan has bounded tool-call budget to prevent 40-minute roaming')
+  for (const rp of ROLE_PRESETS) {
+    const rt = personaOf(rp)
+    assert.ok(rt.includes('mcp__context-mode__ctx_resume') && rt.includes('Timeline'), rp.id + ' counters ctx_resume and Timeline ID chase')
+    const ids = rp.plugins.map((r) => r.id)
+    assert.equal(ids.includes('tool-subagent-control'), false, rp.id + ' omits subagent-control messaging tools')
+    assert.equal(ids.includes('tool-goal'), false, rp.id + ' omits goal-loop tool')
+    assert.equal(ids.includes('tool-ask-user'), false, rp.id + ' omits interactive user-question tool')
+  }
 
   const execText = personaOf(byId['orch-exec'])
   assert.ok(execText.includes('Small-step fast-verification loop'), 'exec has small-step verification section')
@@ -77,6 +87,7 @@ function personaOf(preset) {
     assert.ok(/mode/i.test(tools.verify.description) && /falsif/i.test(tools.verify.description), 'verify tool desc documents mode parameter including falsification mode')
     for (const k of ['plan', 'exec', 'verify']) {
       assert.ok(tools[k].description.includes('(编排模式)'), k + ' tool desc points to renamed settings page (编排模式)')
+      assert.match(tools[k].description, /synchronous/i, k + ' tool desc states synchronous blocking return')
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

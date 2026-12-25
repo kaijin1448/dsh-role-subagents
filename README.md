@@ -1,6 +1,6 @@
 # dsh-role-subagents
 
-当前版本：0.1.4
+当前版本：0.1.5
 
 为 DeepSeek Harness「编排模式」（预设 ID `orchestrator`）的三类角色子 agent —— 计划（`subagent_plan`）、执行（`subagent_exec`）、验收（`subagent_verify`）—— 提供模型与推理档位配置面板和角色预设；正向验收与反向验收合并共用「验收」角色。
 
@@ -13,8 +13,12 @@
   1. 若宿主还没有 `orchestrator`（「编排模式」）预设，自动注册包内自带的完整 `orchestrator` 预设（含编排人设、工具分组、`tool-subagent` 默认 `modelSelection: false` 跟随主会话路由，以及内置硬编排守卫 `dsh-role-subagents/enforce-orchestrator`）；宿主已有同名预设时保持外部配置不动。
   2. 注册 `orch-plan` / `orch-exec` / `orch-verify` 三个角色子预设（负责各自职责提示词），并把 `subagent_plan` / `subagent_exec` / `subagent_verify` 挂到 `orchestrator` 预设下，其它预设不受影响。
   3. 自动将这三个内部角色预设从模式下拉列表（`agentPresets.list()`）中隐藏，仍可被角色工具按 id 挂载。卸载插件时会回收插件自己注册的预设与工具行并恢复下拉列表。
-- **合并后的验收模式参数（`mode`）与默认规则**：`subagent_verify`（绑定 `orch-verify`）支持可选参数 `mode`（`"verify"` / `"reverse"`）。工具层面 `mode` 缺省为正向封闭条款验收（不自行加码），`"reverse"` 为反向证伪（工具代码自动向子任务 prompt 注入反向简报 `REVERSE_MODE_BRIEF`：攻击命题边界、带正向对照、核查拒绝时零子代理等副作用、区分 `CONFIRMED_ISSUE / HELD / UNVERIFIED`）。**编排模式主提示词的默认调度规则**：凡代码行为变更，主会话默认传 `mode: "reverse"`，并必须把验收点浓缩成 **3–5 条可证伪命题**（含命题内容、探测目标/路径、通过条件）放进 prompt；纯文案、注释、文档或单行简单配置改动才走默认正向省开销。两种模式统一在第一行输出 `VERDICT: PASS / FAIL / BLOCKED`（反向模式下 `PASS` = 在已测命题范围内未被推翻、`FAIL` = 复现反例缺陷并附最小复现）。若升级自曾含第四角色的版本，`roles.json` 下次读取/保存会自动清掉多余 `reverse` 键并保留原 `verify` 配置，`orch-reverse` 预设不再注册。
+- **合并后的验收模式参数（`mode`）与按风险默认规则**：`subagent_verify`（绑定 `orch-verify`）支持可选参数 `mode`（`"verify"` / `"reverse"`）。工具层面 `mode` 缺省为正向封闭条款验收（不自行加码），`"reverse"` 为反向证伪（工具代码自动注入反向简报 `REVERSE_MODE_BRIEF`）。**主会话默认调度规则**：小改动且 worker 自验充分时直接采信；需要独立验收的常规代码行为默认走 `mode: "verify"` 封闭条款快验；只有安全/权限/破坏性数据、共享协议/接口契约等高风险改动、用户明确要求反向验收、或验收反复争议时才用 `mode: "reverse"` 并给 **3–5 条可证伪命题**。两种模式首行统一 `VERDICT: PASS / FAIL / BLOCKED`。若升级自曾含第四角色的版本，`roles.json` 下次读取/保存会自动清掉多余 `reverse` 键并保留原 `verify` 配置。
 - **调用方不可改路由**：`plan` / `exec` 工具入参只有 `description` / `prompt` / `name`；`verify` 多一个可选 `mode`（枚举 `verify` / `reverse`）。全部 `additionalProperties: false` 并在 `execute` 内自做参数 schema 校验，拒绝一切模型参数与非法参数（报 `INVALID_ARGS`、零子代理产生）。
+- **同步阻塞派活（替代 `wait_agent` 轮询）**：`subagent_plan` / `subagent_exec` / `subagent_verify` 使用宿主 `startActivation` 的 `delivery: 'caller'` 并 `await activation.result`——工具调用一直等到子代理完成，直接把它的最终报告作为工具结果返回。主会话不会被中途进度消息或超时反复唤醒，也不再需要 `wait_agent` / `list_agents` 轮询；在一条回复里同时发出多个互不冲突的 `subagent_exec` 即可真并发执行、整批返回。
+- **工具内瞬时故障自动重试**：子代理遇到网关 400 `Upstream request failed` / `upstream_error`、`ECONNRESET`、连接超时、流空闲超时、HTTP2 流错误、429/5xx 等瞬时故障时，工具内部按 15s / 35s 退避自动重试（最多 3 次尝试），不再由根会话在故障窗口内反复从零派新 worker。子请求默认 `maxTokens` 上限 32768（避免继承 128k 输出预算撑爆上游窗口），并传 `maxDepth` 禁止子代理继续套娃；单次尝试超 30 分钟主动终止防失控。取消根会话会通过 `exec.signal` 立即级联终止子代理。
+- **根/角色双层硬守卫与工具目录裁剪**：插件在宿主入口即安装 `installOrchestratorGuard`（即使 profile 静态声明了 `orchestrator` 预设也生效）。对根会话硬拒并从模型工具目录隐藏读写/shell/`apply_patch` 以及 `mcp__context-mode__ctx_execute`、`codebuddy_ask` 等绕过工具，同时隐藏 `subagent`/`subagent_fork`/`workflow`/`ralph`/`wait_agent`/`create_goal`；对角色 worker 禁用 `send_message`/`create_goal`/`mcp__context-mode__ctx_resume` 并从子预设移除 `ask_user_question`/`tool-subagent-control`，同时注入「忽略 Timeline tree/task ID、一次性自包含最终报告」契约，避免每个子代理开场都向根要 Timeline ID 空转一轮。
+- **运行时巡检减负**：角色预设巡检默认间隔 15 秒，已挂载工具时跳过 `registry.diagnostic` 全树诊断。
 
 ## 吸收的工作流方法：任务分级 / 有限分析 / 小步快验证
 
@@ -22,14 +26,14 @@
 
 融合落点（由 `lib/method-prompts.js` 统一维护，保证包内预设与运行时角色预设同源）：
 
-- **`orchestrator` 主提示词**：新增 `Bounded sizing and fast verification` 小节——先用 `todo_write` 记轻量切片账本；一次有边界的拆解分析（深挖交给 worker）；按“最小可独立验证交付”切分（不把共享文件/不变量的步骤切碎）；验证失败发回原 worker 原地最小修复，用户追加需求按领域轨道增量堆叠而不推翻全局计划。**保留**根会话禁做工具的硬约束与最多 3 轮修复上限。
-- **`orch-plan`**：一次有界分析定目标/验收/领域边界/不变量，未知项给最便宜的探测方案而非无尽调研；切片按最小可独立验证粒度划分。
+- **`orchestrator` 主提示词**：新增 `Bounded sizing and fast verification` 小节——先用 `todo_write` 记轻量切片账本；一次有边界的拆解分析（深挖交给 worker）；按“最小可独立验证交付”切分（不把共享文件/不变量的步骤切碎）；验证失败只针对剩余缺口派最小修复 `subagent_exec`（文件改动在磁盘上保留），用户追加需求增量堆叠而不推翻全局计划。**保留**根会话禁做工具的硬约束与最多 3 轮修复上限。
+- **`orch-plan`**：硬预算约 15–20 次工具调用内收敛目标/验收/领域边界/不变量，禁止 30–40 分钟全仓漫游；未知项给最便宜的探测方案而非无尽调研；切片按最小可独立验证粒度划分。
 - **`orch-exec`**：小步修改—立即验证循环；项目有测试框架时新行为/缺陷先写表征测试（红→绿）；失败原地最小改动重跑，不扩大范围、不推倒重来。
 - **`orch-verify` 与工具描述**：内置正（封闭条款不自行加码）反（证伪与反例探测）两套纪律，由 `subagent_verify` 的 `mode` 参数触发并由工具代码硬注入反向简报；两种模式首行统一 `VERDICT: PASS / FAIL / BLOCKED` 格式。
 
 **刻意不吸收** `lim-any` 中与分解委派冲突的配置：主会话直接读写/跑终端、普通 `subagent` 的 `modelSelection: true` 与 `modelDiscovery: true`、`tool-web` 放开 `fetch: true`、“拿不准就按大型任务过度拆碎”以及“不做整体规划”的口号。
 
-注：若宿主 profile 已经自定义了外部 `orchestrator` 预设，插件遵循不覆盖原则——主会话提示词需把该小节加到宿主外部预设里（`dsh-role-subagents` 自带预设只影响没有外部 `orchestrator` 的环境）；三个角色子预设提示词与工具描述始终由本插件运行时注册提供。
+注：若宿主 profile 已经静态自定义了外部 `orchestrator` 预设，插件遵循不覆盖其预设树的原则；但宿主入口的 `installOrchestratorGuard`、工具目录裁剪与角色工具同步契约仍然生效，建议同步把静态预设的 persona 更新为新版（本仓库本次已同步本机 profile）。三个角色子预设提示词与工具描述始终由本插件运行时注册提供。
 
 ## 默认行为
 

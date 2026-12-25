@@ -62,19 +62,59 @@ if (appModules && fs.existsSync(appModules)) {
   }
 }
 
-// Behavior test for enforce-orchestrator plugin
+// Behavior test for enforce-orchestrator plugin (pre-execute guard + tool catalog masks)
 {
-  let handler = null
-  enforceSelfRef.apply({ on(event, fn) { assert.equal(event, 'tools/pre-execute'); handler = fn } })
-  assert.equal(typeof handler, 'function')
+  const handlers = new Map()
+  const fakeCtx = {
+    on(event, fn) { handlers.set(event, fn) },
+    effect() {},
+    agents: { list: () => [] },
+  }
+  enforceSelfRef.apply(fakeCtx)
+  // idempotent on the same ctx
+  enforceSelfRef.apply(fakeCtx)
+  assert.equal(typeof handlers.get('tools/pre-execute'), 'function')
+  const handler = handlers.get('tools/pre-execute')
   const nextOk = async () => ({ kind: 'next-ok' })
   const agent = (preset, depth) => ({ session: { header: { agentPreset: preset, delegationDepth: depth } } })
 
-  assert.equal((await handler({ name: 'read', agent: agent('orchestrator', 0) }, nextOk)).kind, 'deny')
-  assert.equal((await handler({ name: 'pwsh', agent: agent('orchestrator', 0) }, nextOk)).kind, 'deny')
-  assert.equal((await handler({ name: 'subagent_plan', agent: agent('orchestrator', 0) }, nextOk)).kind, 'next-ok')
-  assert.equal((await handler({ name: 'read', agent: agent('orchestrator', 1) }, nextOk)).kind, 'next-ok')
-  assert.equal((await handler({ name: 'read', agent: agent('standard', 0) }, nextOk)).kind, 'next-ok')
+  for (const bad of ['read', 'pwsh', 'mcp__context-mode__ctx_execute', 'codebuddy_ask', 'subagent', 'subagent_fork', 'workflow', 'ralph', 'wait_agent', 'create_goal', 'apply_patch']) {
+    assert.equal((await handler({ name: bad, agent: agent('orchestrator', 0) }, nextOk)).kind, 'deny', 'root denied: ' + bad)
+  }
+  for (const ok of ['subagent_plan', 'subagent_exec', 'subagent_verify', 'todo_write', 'ask_user_question']) {
+    assert.equal((await handler({ name: ok, agent: agent('orchestrator', 0) }, nextOk)).kind, 'next-ok', 'root allowed: ' + ok)
+  }
+  assert.equal((await handler({ name: 'read', agent: agent('orchestrator', 1) }, nextOk)).kind, 'next-ok', 'depth 1 keeps work tools')
+  assert.equal((await handler({ name: 'read', agent: agent('standard', 0) }, nextOk)).kind, 'next-ok', 'other presets untouched')
+
+  for (const bad of ['send_message', 'create_goal', 'subagent', 'workflow', 'mcp__context-mode__ctx_resume', 'ask_user_question', 'codebuddy_ask']) {
+    assert.equal((await handler({ name: bad, agent: agent('orch-exec', 1) }, nextOk)).kind, 'deny', 'role worker denied: ' + bad)
+  }
+  for (const ok of ['read', 'edit', 'pwsh']) {
+    assert.equal((await handler({ name: ok, agent: agent('orch-exec', 1) }, nextOk)).kind, 'next-ok', 'role worker allowed: ' + ok)
+  }
+
+  // Tool catalog masks via agent.ctx.tools.restrict on agent/created (schema tokens saved from turn 1)
+  const restricted = []
+  const created = handlers.get('agent/created')
+  assert.equal(typeof created, 'function')
+  const mkMaskedAgent = (id, preset, depth) => ({
+    id,
+    session: { header: { agentPreset: preset, delegationDepth: depth } },
+    ctx: { tools: { restrict: (filter) => { restricted.push({ id, filter }); return () => {} } } },
+  })
+  await created({ agent: mkMaskedAgent('root-1', 'orchestrator', 0) })
+  assert.equal(restricted.length, 1)
+  assert.ok(restricted[0].filter.deny.includes('read') && restricted[0].filter.deny.includes('subagent') && restricted[0].filter.deny.includes('mcp__context-mode__ctx_execute'))
+  assert.equal(restricted[0].filter.deny.includes('run_code'), false, 'run_code never passed to tools.restrict (host throws on it)')
+
+  await created({ agent: mkMaskedAgent('w-1', 'orch-verify', 1) })
+  const wMask = restricted.find((r) => r.id === 'w-1')
+  assert.ok(wMask.filter.deny.includes('send_message') && wMask.filter.deny.includes('mcp__context-mode__ctx_resume') && wMask.filter.deny.includes('ask_user_question'))
+  assert.equal(wMask.filter.deny.includes('read'), false)
+
+  await created({ agent: mkMaskedAgent('std-1', 'standard', 0) })
+  assert.equal(restricted.some((r) => r.id === 'std-1'), false, 'non-orchestrator standard agents not masked')
 }
 
 console.log('orchestrator-bundle.test.mjs PASS')
