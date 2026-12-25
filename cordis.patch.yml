@@ -1,0 +1,5 @@
+# dsh-role-subagents bundle patch.
+# Host-plane config store + settings panel route; role presets and role tools self-register at runtime.
+- insert:
+    - id: dsh-role-subagents
+      name: dsh-role-subagents
