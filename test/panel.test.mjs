@@ -50,20 +50,12 @@ try {
   assert.equal(getRes.body.state.catalog.ok, true)
   assert.equal(getRes.body.state.catalog.groups.length, 2)
   assert.equal(getRes.body.state.catalog.groups[0].models[0].efforts.length, 3)
-  assert.equal(getRes.body.state.roleDefs.length, 4)
-  assert.deepEqual(getRes.body.state.roleDefs[3], {
-    key: 'reverse', label: '反向验收', toolName: 'subagent_reverse', summary: getRes.body.state.roleDefs[3].summary,
-  })
-  assert.ok(getRes.body.state.roles.reverse)
-
-  const planBeforeReverseSave = store.getRoles().plan
-  const saveReverse = await runReq('POST', { action: 'save', roles: { reverse: { provider: 'example-provider', model: 'example-model', reasoningEffort: 'high' } } })
-  assert.equal(saveReverse.body.ok, true)
-  assert.equal(store.getRoles().reverse.model, 'example-model')
-  assert.deepEqual(store.getRoles().plan, planBeforeReverseSave, 'partial reverse save leaves other roles untouched')
+  assert.equal(getRes.body.state.roleDefs.length, 3)
+  assert.deepEqual(getRes.body.state.roleDefs.map((r) => r.key), ['plan', 'exec', 'verify'])
+  assert.equal(getRes.body.state.roles.reverse, undefined)
 
   const clientSrc = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  assert.ok(clientSrc.includes("key: 'reverse'") && clientSrc.includes('反向验收'), 'client fallback roleDefs includes reverse card')
+  assert.ok(!clientSrc.includes("key: 'reverse'"), 'client fallback roleDefs has no reverse card')
 
   const badEffort = await runReq('POST', { action: 'save', roles: { plan: { provider: 'example-provider', model: 'example-model', reasoningEffort: 'max' } } })
   assert.equal(badEffort.body.ok, false)

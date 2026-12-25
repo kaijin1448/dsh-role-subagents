@@ -3,7 +3,7 @@ import { createRuntimeBridge, ROLE_TOOLS_ENTRY_ID } from '../lib/runtime.js'
 import { ROLE_PRESETS } from '../lib/presets.js'
 import { buildOrchestratorPreset } from '../lib/orchestrator-preset.js'
 
-assert.deepEqual(ROLE_PRESETS.map((p) => p.id), ['orch-plan', 'orch-exec', 'orch-verify', 'orch-reverse'])
+assert.deepEqual(ROLE_PRESETS.map((p) => p.id), ['orch-plan', 'orch-exec', 'orch-verify'])
 for (const p of ROLE_PRESETS) assert.ok(Array.isArray(p.plugins) && p.plugins.length > 0)
 
 function makeTree(initial = []) {
@@ -48,7 +48,8 @@ const noopLogger = { info() {}, warn() {} }
   const bridge = createRuntimeBridge({ logger: noopLogger }, { dataDir: 'X:/tmp/rs', registryGetter: () => reg })
   const r1 = await bridge.syncOnce()
   assert.deepEqual(r1, { ok: true, attached: 'created' })
-  for (const id of ['orch-plan', 'orch-exec', 'orch-verify', 'orch-reverse']) assert.ok(reg.definitions.has(id), id)
+  for (const id of ['orch-plan', 'orch-exec', 'orch-verify']) assert.ok(reg.definitions.has(id), id)
+  assert.equal(reg.definitions.has('orch-reverse'), false, 'bridge no longer registers orch-reverse')
   assert.equal(tree.list.filter((e) => e.options.id === ROLE_TOOLS_ENTRY_ID).length, 1)
   assert.equal(tree.list.find((e) => e.options.id === ROLE_TOOLS_ENTRY_ID).options.name, 'dsh-role-subagents/tools')
   assert.equal(tree.list.find((e) => e.options.id === ROLE_TOOLS_ENTRY_ID).options.config.dataDir, 'X:/tmp/rs')
@@ -137,14 +138,14 @@ const noopLogger = { info() {}, warn() {} }
   assert.deepEqual(r, { ok: true, attached: 'created' })
   assert.ok(reg.definitions.has('orchestrator'), 'bundled orchestrator auto-registered')
   assert.equal(reg.definitions.get('orchestrator').config.name, '编排模式')
-  for (const id of ['orch-plan', 'orch-exec', 'orch-verify', 'orch-reverse']) assert.ok(reg.definitions.has(id), id + ' auto-registered')
+  for (const id of ['orch-plan', 'orch-exec', 'orch-verify']) assert.ok(reg.definitions.has(id), id + ' auto-registered')
   const tree = reg.definitions.get('orchestrator').generation.mount.tree
   const toolsEntries = tree.list.filter((e) => e.options.id === ROLE_TOOLS_ENTRY_ID)
   assert.equal(toolsEntries.length, 1)
   assert.equal(toolsEntries[0].options.config.dataDir, 'X:/data/roles')
   const roster = (await reg.list()).map((x) => x.id)
   assert.ok(roster.includes('orchestrator'), 'orchestrator visible in dropdown')
-  for (const id of ['orch-plan', 'orch-exec', 'orch-verify', 'orch-reverse']) assert.equal(roster.includes(id), false, id + ' hidden from dropdown')
+  for (const id of ['orch-plan', 'orch-exec', 'orch-verify']) assert.equal(roster.includes(id), false, id + ' hidden from dropdown')
 
   await bridge.stop()
   assert.equal(reg.definitions.size, 0, 'stop() removes all bridge-owned presets cleanly on bare host')

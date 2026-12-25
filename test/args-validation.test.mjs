@@ -20,8 +20,8 @@ try {
   apply({ ...fakeCtx, tools: { register(t) { regTools.push(t) } } }, { dataDir: dir })
   const planTool = regTools.find((t) => t.name === 'subagent_plan')
   assert.ok(planTool)
-  const reverseTool = regTools.find((t) => t.name === 'subagent_reverse')
-  assert.ok(reverseTool)
+  const verifyTool = regTools.find((t) => t.name === 'subagent_verify')
+  assert.ok(verifyTool)
 
   const execCtx = { agent: { model: { current: () => ({ provider: 'p', model: 'm' }) } }, signal: undefined }
 
@@ -56,18 +56,21 @@ try {
     let k = ''
     const len = 1 + Math.floor(rand() * 10)
     for (let j = 0; j < len; j++) k += alphabet[Math.floor(rand() * alphabet.length)]
-    const extra = { [`${k}${i}`]: Math.floor(rand() * 1000) }
+    const extra = { [`extra_${k}${i}`]: Math.floor(rand() * 1000) }
     await expectInvalid({ description: 'd', prompt: 'p', ...extra }, `random extra key #${i} (${k}${i})`)
-    await expectInvalidFor(reverseTool, { description: 'd', prompt: 'p', ...extra }, `reverse tool random extra key #${i}`)
+    await expectInvalidFor(verifyTool, { description: 'd', prompt: 'p', ...extra }, `verify tool random extra key #${i}`)
   }
-  await expectInvalidFor(reverseTool, { prompt: 'p' }, 'reverse missing description')
-  await expectInvalidFor(reverseTool, { description: 'd', prompt: 'p', model: 'x' }, 'reverse explicit model param')
+  await expectInvalidFor(verifyTool, { description: 'd', prompt: 'p', mode: 'bogus-mode' }, 'verify invalid mode enum value')
+  await expectInvalidFor(verifyTool, { description: 'd', prompt: 'p', mode: 123 }, 'verify numeric mode value')
+  await expectInvalidFor(verifyTool, { description: 'd', prompt: 'p', mode: 'reverse', model: 'x' }, 'verify mode with explicit model param')
 
   // Positive controls still pass
   const beforeOk = calls.length
   await planTool.execute({ description: 'ok', prompt: 'do plan' }, execCtx)
   await planTool.execute({ description: 'ok2', prompt: 'do plan 2', name: 'named-1' }, execCtx)
-  assert.equal(calls.length, beforeOk + 2, 'valid args still spawn normally')
+  await verifyTool.execute({ description: 'ok3', prompt: 'v1', mode: 'verify' }, execCtx)
+  await verifyTool.execute({ description: 'ok4', prompt: 'v2', mode: 'reverse' }, execCtx)
+  assert.equal(calls.length, beforeOk + 4, 'valid args including verify mode values spawn normally')
 
   // Failure error message must point to renamed settings page 编排模式
   fakeCtx.subagents.startActivation = async () => { throw new Error('model not found') }

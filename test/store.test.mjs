@@ -13,10 +13,10 @@ try {
   assert.deepEqual(init, DEFAULT_ROLES)
   assert.equal(init.plan.provider, 'inherit')
   assert.equal(init.plan.reasoningEffort, 'default')
-  assert.equal(init.reverse.provider, 'inherit')
-  assert.equal(init.reverse.reasoningEffort, 'default')
+  assert.equal(init.reverse, undefined)
+  assert.deepEqual(Object.keys(init), ['plan', 'exec', 'verify'])
 
-  // Migration property: pre-existing 3-role roles.json on disk keeps its values and fills reverse default
+  // Migration property: pre-existing 4-role roles.json (from split-release local state) drops stale reverse key cleanly
   {
     const legacyFile = path.join(dir, 'legacy-roles.json')
     fs.writeFileSync(legacyFile, JSON.stringify({
@@ -25,13 +25,18 @@ try {
         plan: { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
         exec: { provider: 'p2', model: 'm2', reasoningEffort: 'low' },
         verify: { provider: 'inherit', model: '', reasoningEffort: 'medium' },
+        reverse: { provider: 'p-old-rev', model: 'old-rev-m', reasoningEffort: 'xhigh' },
       },
     }), 'utf8')
-    const mig = createStore({ file: legacyFile }).getRoles()
+    const migStore = createStore({ file: legacyFile })
+    const mig = migStore.getRoles()
     assert.equal(mig.plan.model, 'm1')
     assert.equal(mig.exec.provider, 'p2')
     assert.equal(mig.verify.reasoningEffort, 'medium')
-    assert.deepEqual(mig.reverse, DEFAULT_ROLES.reverse)
+    assert.equal(mig.reverse, undefined)
+    migStore.saveRoles(mig)
+    const onDisk = JSON.parse(fs.readFileSync(legacyFile, 'utf8'))
+    assert.deepEqual(Object.keys(onDisk.roles).sort(), ['exec', 'plan', 'verify'], 'stale reverse key removed from roles.json on save')
   }
 
   a.saveRoles({ plan: { provider: 'example-provider', model: 'example-model', reasoningEffort: 'high' } })
