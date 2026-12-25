@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildOrchestratorPreset } from '../lib/orchestrator-preset.js'
+import { ROLE_PRESETS } from '../lib/presets.js'
 import * as enforceSelfRef from 'dsh-role-subagents/enforce-orchestrator'
 import * as toolsSelfRef from 'dsh-role-subagents/tools'
 
@@ -9,6 +10,7 @@ import * as toolsSelfRef from 'dsh-role-subagents/tools'
 assert.equal(enforceSelfRef.name, 'orchestrator-enforce')
 assert.equal(typeof enforceSelfRef.apply, 'function')
 assert.equal(toolsSelfRef.name, 'dsh-role-subagent-tools')
+for (const rp of ROLE_PRESETS) assert.ok(rp.description.includes('「编排模式」'), rp.id + ' description references 编排模式')
 assert.equal(typeof toolsSelfRef.apply, 'function')
 
 function flattenRows(rows, out = []) {
@@ -24,10 +26,10 @@ function flattenRows(rows, out = []) {
 const p1 = buildOrchestratorPreset()
 const p2 = buildOrchestratorPreset()
 assert.equal(p1.id, 'orchestrator')
-assert.equal(p1.name, '分解委派模式')
+assert.equal(p1.name, '编排模式', 'bundled orchestrator display name is 编排模式')
 assert.ok(p1.description && p1.description.length > 10)
 p1.name = 'mutated'
-assert.equal(p2.name, '分解委派模式', 'factory returns independent deep clone')
+assert.equal(p2.name, '编排模式', 'factory returns independent deep clone')
 
 const rows = flattenRows(p2.plugins)
 for (const r of rows) {

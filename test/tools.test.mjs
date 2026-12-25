@@ -19,8 +19,8 @@ try {
     },
   }
   apply(fakeCtx, { dataDir: dir })
-  assert.equal(registered.length, 3)
-  assert.deepEqual(registered.map((t) => t.name), ['subagent_plan', 'subagent_exec', 'subagent_verify'])
+  assert.equal(registered.length, 4)
+  assert.deepEqual(registered.map((t) => t.name), ['subagent_plan', 'subagent_exec', 'subagent_verify', 'subagent_reverse'])
   for (const t of registered) {
     assert.equal(t.parameters.type, 'object')
     assert.equal(t.parameters.additionalProperties, false)
@@ -60,8 +60,16 @@ try {
   assert.equal(calls[2].agentPreset, 'orch-verify')
   assert.deepEqual(calls[2].agentOptions, { provider: 'second-provider', model: 'verify-model' })
 
+  // 4th role: reverse verification uses its own settings & preset
+  const raw3 = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
+  raw3.roles.reverse = { provider: 'second-provider', model: 'reverse-model', reasoningEffort: 'high' }
+  fs.writeFileSync(cfgFile, JSON.stringify(raw3, null, 2), 'utf8')
+  await registered[3].execute({ description: 'reverse check', prompt: 'try to falsify' }, { agent: parent })
+  assert.equal(calls[3].agentPreset, 'orch-reverse')
+  assert.deepEqual(calls[3].agentOptions, { provider: 'second-provider', model: 'reverse-model', reasoningEffort: 'high' })
+
   fakeCtx.subagents.startActivation = async () => { throw new Error('model not found') }
-  await assert.rejects(() => registered[0].execute({ description: 'd', prompt: 'p' }, { agent: parent }), /角色子智能体.*model not found/)
+  await assert.rejects(() => registered[0].execute({ description: 'd', prompt: 'p' }, { agent: parent }), /设置 → 编排模式.*model not found/)
 
   console.log('tools.test.mjs PASS')
 } finally {

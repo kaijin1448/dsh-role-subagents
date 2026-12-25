@@ -1,6 +1,6 @@
 {
   "name": "dsh-role-subagents",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DeepSeek Harness plugin: per-role model & reasoning-effort settings panel, role presets and bundled orchestrator preset for plan / exec / verify subagents.",
   "type": "module",
   "main": "./index.js",
@@ -22,7 +22,7 @@
   ],
   "scripts": {
     "test": "node scripts/run-tests.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/store.js && node --check lib/catalog.js && node --check lib/panel.js && node --check lib/tools.js && node --check lib/runtime.js && node --check lib/presets.js && node --check lib/orchestrator-preset.js && node --check lib/enforce-orchestrator.mjs"
+      "check": "node --check index.js && node --check client.js && node --check lib/store.js && node --check lib/catalog.js && node --check lib/panel.js && node --check lib/tools.js && node --check lib/runtime.js && node --check lib/presets.js && node --check lib/orchestrator-preset.js && node --check lib/enforce-orchestrator.mjs && node --check lib/method-prompts.js"
   },
   "license": "MIT",
   "dsh": {

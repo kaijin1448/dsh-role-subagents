@@ -187,11 +187,12 @@ window.__ModuleLoader__.load({
         { key: 'plan', label: '计划', toolName: 'subagent_plan', summary: '核实需求与现状、拆解批次与验收标准' },
         { key: 'exec', label: '执行', toolName: 'subagent_exec', summary: '实现改动并自跑验证' },
         { key: 'verify', label: '验收', toolName: 'subagent_verify', summary: '独立运行构建与测试、核对验收标准' },
+        { key: 'reverse', label: '反向验收', toolName: 'subagent_reverse', summary: '试图推翻结论、攻击参数边界并给最小复现' },
       ]
 
       return h('div', { className: 'rs-panel' },
-        h('div', { className: 'rs-head' }, '角色子智能体'),
-        h('div', { className: 'rs-desc' }, '给「分解委派模式」的计划 / 执行 / 验收子 agent 指定模型与推理档位。保存后下一次派活立即生效，不需要重启或新建会话；不影响已在运行的子 agent。'),
+        h('div', { className: 'rs-head' }, '编排模式'),
+        h('div', { className: 'rs-desc' }, '给「编排模式」的计划 / 执行 / 验收 / 反向验收子 agent 指定模型与推理档位。保存后下一次派活立即生效，不需要重启或新建会话；不影响已在运行的子 agent。'),
         loading && !draft ? h('div', null, '正在加载模型目录与当前配置…') : null,
         error ? h('div', { className: 'rs-err' }, error) : null,
         draft ? roleDefs.map(function (def) {
@@ -248,7 +249,7 @@ window.__ModuleLoader__.load({
       constructor(props) { super(props); this.state = { failed: null } }
       static getDerivedStateFromError(err) { return { failed: String(err && err.message ? err.message : err) } }
       render() {
-        if (this.state.failed) return h('div', { className: 'rs-panel' }, '角色子智能体面板渲染出错：' + this.state.failed)
+        if (this.state.failed) return h('div', { className: 'rs-panel' }, '编排模式面板渲染出错：' + this.state.failed)
         return h(Panel)
       }
     }
@@ -261,7 +262,7 @@ window.__ModuleLoader__.load({
             name: 'settings.section',
             id: SECTION_ID,
             order: 151,
-            label: () => '角色子智能体',
+            label: () => '编排模式',
           }, PanelWithBoundary)
         )
       } catch (failure) {

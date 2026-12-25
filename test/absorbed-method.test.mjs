@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ROLE_PRESETS } from '../lib/presets.js'
+import { buildOrchestratorPreset } from '../lib/orchestrator-preset.js'
+import { makeTool } from '../lib/tools.js'
+import { createStore, ROLE_DEFS } from '../lib/store.js'
+
+function personaOf(preset) {
+  const row = preset.plugins.find((r) => r && r.id === 'persona')
+  assert.ok(row && row.config && typeof row.config.text === 'string', preset.id + ' has persona row')
+  return row.config.text
+}
+
+// 1. Bundled orchestrator main prompt: bounded sizing + fast verification absorbed, root hard rules intact
+{
+  const p = buildOrchestratorPreset()
+  const text = personaOf(p)
+  assert.ok(text.includes('## Bounded sizing and fast verification'), 'orchestrator has bounded sizing section')
+  assert.ok(text.includes('## Reverse verification dispatch rule') && text.includes('subagent_reverse'), 'orchestrator has reverse verification dispatch section')
+  assert.ok(text.includes('ONE bounded analysis pass'), 'bounded analysis pass stated')
+  assert.ok(text.includes('smallest independently verifiable'), 'slice granularity rule stated')
+  assert.ok(text.includes('todo_write'), 'uses real todo_write tool for ledger')
+  assert.ok(text.includes('in place') || text.includes('in-place'), 'in-place fix loop stated')
+  // Hard boundaries that lim-any did not have must remain intact
+  assert.ok(text.includes('you never do the work yourself'), 'root never-do-work rule preserved')
+  assert.ok(text.includes('structurally blocked from the work tools'), 'enforced hard prohibition preserved')
+  assert.ok(text.includes('stop after 3 failed fix rounds'), 'bounded fix-round cap preserved')
+}
+
+// 2. Role sub-presets personas: bounded analysis / small-step verification / closed-criteria verdict
+{
+  const byId = Object.fromEntries(ROLE_PRESETS.map((p) => [p.id, p]))
+  const planText = personaOf(byId['orch-plan'])
+  assert.ok(planText.includes('Bounded analysis discipline'), 'plan has bounded analysis section')
+  assert.ok(planText.includes('smallest independently verifiable'), 'plan slice granularity stated')
+  assert.ok(planText.includes('Do not modify business source files'), 'plan read-only business boundary preserved')
+  assert.ok(planText.includes('Do not delegate the work further'), 'plan no-recursive-delegation preserved')
+
+  const execText = personaOf(byId['orch-exec'])
+  assert.ok(execText.includes('Small-step fast-verification loop'), 'exec has small-step verification section')
+  assert.ok(execText.includes('characterization test'), 'exec characterization-test-first rule stated')
+  assert.ok(execText.includes('Do not create git commits or push'), 'exec no-git-push rule preserved')
+  assert.ok(execText.includes('Do not delegate the work further'), 'exec no-recursive-delegation preserved')
+
+  const verifyText = personaOf(byId['orch-verify'])
+  assert.ok(verifyText.includes('closed list of acceptance criteria'), 'verify closed criteria rule stated')
+  assert.ok(verifyText.includes('RISKS'), 'out-of-brief risks separated from FAIL')
+  assert.ok(verifyText.includes('VERDICT: PASS') && verifyText.includes('VERDICT: FAIL') && verifyText.includes('VERDICT: BLOCKED'), 'verdict contract intact')
+  assert.ok(verifyText.includes('VERY FIRST character') && verifyText.includes('no leading bold'), 'verify strict first-character verdict format rule')
+
+  const revText = personaOf(byId['orch-reverse'])
+  assert.ok(revText.includes('CONFIRMED_ISSUE') && revText.includes('HELD'), 'reverse role distinguishes confirmed bugs from falsification failures')
+  assert.ok(revText.includes('REVERSE_VERDICT'), 'reverse role has its own verdict contract')
+  assert.ok(revText.includes('VERY FIRST character'), 'reverse role also has strict first-character format rule')
+  assert.ok(revText.includes('Do not modify business source files') && revText.includes('Do not delegate the work further'), 'reverse role respects read-only source and no-recursive rules')
+  assert.ok(byId['orch-reverse'].plugins.some((r) => r.id === 'tool-fs'), 'reverse preset has fs tools to write temporary probe scripts')
+}
+
+// 3. Role tool descriptions given to the orchestrator model guide slice sizing and closed-criteria checks
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-absorb-test-'))
+  try {
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    const fakeCtx = { subagents: {} }
+    const tools = Object.fromEntries(['plan', 'exec', 'verify', 'reverse'].map((k) => {
+      const t = makeTool(fakeCtx, store, k, ROLE_DEFS[k])
+      assert.deepEqual(Object.keys(t.parameters.properties).sort(), ['description', 'name', 'prompt'])
+      assert.equal(t.parameters.additionalProperties, false)
+      return [k, t]
+    }))
+    assert.ok(/independently verifiable slice/i.test(tools.exec.description), 'exec tool desc guides slice sizing')
+    assert.ok(/bounded/i.test(tools.plan.description), 'plan tool desc guides bounded analysis')
+    assert.ok(/closed acceptance criteria/i.test(tools.verify.description), 'verify tool desc guides closed criteria')
+    assert.ok(/falsif/i.test(tools.reverse.description), 'reverse tool desc is falsification oriented')
+    for (const k of ['plan', 'exec', 'verify', 'reverse']) {
+      assert.ok(tools[k].description.includes('(编排模式)'), k + ' tool desc points to renamed settings page (编排模式)')
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
+// 4. Property over multiple calls: text sections are stable across factory clones and never pull in lim-any config rows
+{
+  for (let i = 0; i < 5; i++) {
+    const p = buildOrchestratorPreset()
+    const s = JSON.stringify(p)
+    assert.equal(s.includes('modelDiscovery'), false, 'no modelDiscovery pulled from lim-any')
+    assert.equal(s.includes('"modelSelection":true'), false, 'no modelSelection:true pulled from lim-any')
+    assert.equal(s.includes('"id":"lim-any"'), false, 'does not register lim-any preset')
+    const fetchWeb = (function findWeb(rows) {
+      for (const r of rows || []) {
+        if (r && r.id === 'tool-web') return r
+        const inCfg = r && Array.isArray(r.config) ? findWeb(r.config) : null
+        if (inCfg) return inCfg
+      }
+      return null
+    })(p.plugins)
+    assert.equal(fetchWeb && fetchWeb.config && fetchWeb.config.fetch, false, 'orchestrator web fetch stays false')
+  }
+}
+
+console.log('absorbed-method.test.mjs PASS')

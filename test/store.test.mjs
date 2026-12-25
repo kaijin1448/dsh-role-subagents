@@ -13,6 +13,26 @@ try {
   assert.deepEqual(init, DEFAULT_ROLES)
   assert.equal(init.plan.provider, 'inherit')
   assert.equal(init.plan.reasoningEffort, 'default')
+  assert.equal(init.reverse.provider, 'inherit')
+  assert.equal(init.reverse.reasoningEffort, 'default')
+
+  // Migration property: pre-existing 3-role roles.json on disk keeps its values and fills reverse default
+  {
+    const legacyFile = path.join(dir, 'legacy-roles.json')
+    fs.writeFileSync(legacyFile, JSON.stringify({
+      version: 1,
+      roles: {
+        plan: { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
+        exec: { provider: 'p2', model: 'm2', reasoningEffort: 'low' },
+        verify: { provider: 'inherit', model: '', reasoningEffort: 'medium' },
+      },
+    }), 'utf8')
+    const mig = createStore({ file: legacyFile }).getRoles()
+    assert.equal(mig.plan.model, 'm1')
+    assert.equal(mig.exec.provider, 'p2')
+    assert.equal(mig.verify.reasoningEffort, 'medium')
+    assert.deepEqual(mig.reverse, DEFAULT_ROLES.reverse)
+  }
 
   a.saveRoles({ plan: { provider: 'example-provider', model: 'example-model', reasoningEffort: 'high' } })
   const seenByB = b.getRoles()
