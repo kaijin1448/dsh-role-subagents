@@ -1,12 +1,13 @@
 {
   "name": "dsh-role-subagents",
-  "version": "0.1.1",
-  "description": "DeepSeek Harness plugin: per-role model & reasoning-effort settings panel for plan / exec / verify subagents in the orchestrator preset.",
+  "version": "0.1.2",
+  "description": "DeepSeek Harness plugin: per-role model & reasoning-effort settings panel, role presets and bundled orchestrator preset for plan / exec / verify subagents.",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
     "./tools": "./lib/tools.js",
+    "./enforce-orchestrator": "./lib/enforce-orchestrator.mjs",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
@@ -21,7 +22,7 @@
   ],
   "scripts": {
     "test": "node scripts/run-tests.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/store.js && node --check lib/catalog.js && node --check lib/panel.js && node --check lib/tools.js && node --check lib/runtime.js && node --check lib/presets.js"
+    "check": "node --check index.js && node --check client.js && node --check lib/store.js && node --check lib/catalog.js && node --check lib/panel.js && node --check lib/tools.js && node --check lib/runtime.js && node --check lib/presets.js && node --check lib/orchestrator-preset.js && node --check lib/enforce-orchestrator.mjs"
   },
   "license": "MIT",
   "dsh": {
