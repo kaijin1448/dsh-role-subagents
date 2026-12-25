@@ -218,6 +218,51 @@ try {
     assert.ok(disposeCount >= 1, 'aborting parent signal disposes the running child activation')
   }
 
+  // --- Receipt contract: STATUS/FILES (plan/exec) & VERDICT (verify) drive business success ---
+  {
+    const { parseWorkerReceipt } = await import('../lib/tools.js')
+    assert.deepEqual(parseWorkerReceipt('STATUS: ready\nFILES: C:\\w\\A.cs, C:\\w\\B.cs\nWHAT: ok', 'exec'),
+      { declared: 'STATUS: ready', files: 'C:\\w\\A.cs, C:\\w\\B.cs', kind: 'completed' })
+    assert.equal(parseWorkerReceipt('STATUS: blocked\nFILES: none\nBLOCKERS: root missing', 'exec').kind, 'error')
+    assert.equal(parseWorkerReceipt('STATUS: failed\nFILES: none', 'exec').kind, 'error')
+    assert.equal(parseWorkerReceipt('VERDICT: FAIL\nFILES: none\nrepro...', 'verify').kind, 'error')
+    assert.equal(parseWorkerReceipt('VERDICT: BLOCKED\nFILES: none', 'verify').kind, 'error')
+    assert.equal(parseWorkerReceipt('VERDICT: PASS\nFILES: none', 'verify').kind, 'completed')
+    assert.equal(parseWorkerReceipt('plain report without receipt', 'exec').kind, 'completed', 'missing receipt is lenient (completed)')
+
+    const mkKeepDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-receipt-'))
+    try {
+      const store = createStore({ file: path.join(mkKeepDir, 'roles.json') })
+      const parentR = { model: { current: () => ({ provider: 'p', model: 'm' }) }, session: { header: { delegationDepth: 0 } } }
+      const mkTool = (key, outText) => {
+        const ctx = { logger: { warn() {} }, subagents: { async startActivation() { return { name: 'r1', result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: outText }] }), async dispose() {} } } } }
+        return makeTool(ctx, store, key, ROLE_DEFS[key])
+      }
+      const rReady = await mkTool('exec', 'STATUS: ready\nFILES: C:\\w\\A.cs, C:\\w\\B.cs\nWHAT: changed A').execute({ description: 'done slice', prompt: 'do' }, { agent: parentR })
+      assert.equal(rReady.kind, 'completed')
+      assert.ok(rReady.text.includes('状态：STATUS: ready') && rReady.text.includes('文件：C:\\w\\A.cs'), 'header surfaces STATUS & FILES')
+      const rBlocked = await mkTool('exec', 'STATUS: blocked\nFILES: none\nBLOCKERS: root missing C:\\missing').execute({ description: 'stuck slice', prompt: 'do' }, { agent: parentR })
+      assert.equal(rBlocked.kind, 'error', 'completed process + STATUS: blocked is business error')
+      assert.ok(rBlocked.text.includes('报告未完成'))
+      const rVerifyFail = await mkTool('verify', 'VERDICT: FAIL\nFILES: none\nrepro cmd').execute({ description: 'verify x', prompt: 'check' }, { agent: parentR })
+      assert.equal(rVerifyFail.kind, 'error', 'VERDICT: FAIL maps to error')
+      assert.ok(rVerifyFail.text.includes('状态：VERDICT: FAIL'))
+      const rVerifyPass = await mkTool('verify', 'VERDICT: PASS\nFILES: none\nall good').execute({ description: 'verify y', prompt: 'check' }, { agent: parentR })
+      assert.equal(rVerifyPass.kind, 'completed')
+      // prompt contract mentions receipt & budget
+      const seen = []
+      const ctxSpy = { logger: { warn() {} }, subagents: { async startActivation(spec) { seen.push(spec.prompt[0].text); return { name: 'x', result: Promise.resolve(completedResult('STATUS: ready\nFILES: none')), async dispose() {} } } } }
+      const toolSpy = makeTool(ctxSpy, store, 'exec', ROLE_DEFS.exec)
+      await toolSpy.execute({ description: 'd', prompt: 'do' }, { agent: parentR })
+      assert.ok(seen[0].includes('[RECEIPT FORMAT') && seen[0].includes('STATUS: ready | blocked | failed') && seen[0].includes('Soft budget') && seen[0].includes('verify that root exists'))
+      const ctxV = { logger: { warn() {} }, subagents: { async startActivation(spec) { seen.push(spec.prompt[0].text); return { name: 'v', result: Promise.resolve(completedResult('VERDICT: PASS\nFILES: none')), async dispose() {} } } } }
+      await makeTool(ctxV, store, 'verify', ROLE_DEFS.verify).execute({ description: 'v', prompt: 'check' }, { agent: parentR })
+      assert.ok(seen[1].includes('[RECEIPT FORMAT — verifier]') && seen[1].includes('VERDICT: PASS'))
+    } finally {
+      fs.rmSync(mkKeepDir, { recursive: true, force: true })
+    }
+  }
+
   console.log('tools.test.mjs PASS')
 } finally {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

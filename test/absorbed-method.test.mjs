@@ -17,27 +17,29 @@ function personaOf(preset) {
 {
   const p = buildOrchestratorPreset()
   const text = personaOf(p)
-  assert.ok(text.includes('## Bounded sizing and fast verification'), 'orchestrator has bounded sizing section')
+  assert.ok(text.includes('## Bounded sizing, batching and dispatch discipline'), 'orchestrator has bounded sizing/batching/dispatch section')
   assert.ok(text.includes('## Verification modes (criteria vs reverse') && text.includes('mode') && text.includes('subagent_verify'), 'orchestrator has merged verification modes section')
   assert.ok(text.includes('Default for routine code behavior changes') && text.includes('mode: "verify"'), 'routine code behavior changes default to fast closed-criteria verify mode')
   assert.ok(text.includes('Use `mode: "reverse"` ONLY when') && text.includes('3-5 concrete falsifiable propositions'), 'reverse mode reserved for high-risk / explicit / disputed cases with falsifiable propositions')
-  assert.ok(/synchronous/i.test(text) && /never call wait_agent/i.test(text), 'orchestrator taught synchronous role tools and never to poll wait_agent')
+  assert.ok(/synchronous/i.test(text) && /never (?:call|poll).{0,12}wait_agent/i.test(text), 'orchestrator taught synchronous role tools and never to poll wait_agent')
   assert.equal(text.includes('subagent_reverse'), false, 'orchestrator prompt never references removed subagent_reverse tool')
-  assert.ok(text.includes('ONE bounded analysis pass'), 'bounded analysis pass stated')
+  assert.ok(text.includes('light work inline, heavy work delegated'), 'light-work-inline / heavy-work-delegated sizing rule stated')
+  assert.ok(/batch independent tool calls in ONE assistant response/i.test(text), 'same-response tool batching rule stated')
   assert.ok(text.includes('smallest independently verifiable'), 'slice granularity rule stated')
   assert.ok(text.includes('todo_write'), 'uses real todo_write tool for ledger')
   assert.ok(text.includes('in place') || text.includes('in-place'), 'in-place fix loop stated')
   // Hard boundaries that lim-any did not have must remain intact
-  assert.ok(text.includes('you never do the work yourself'), 'root never-do-work rule preserved')
-  assert.ok(text.includes('structurally blocked from the work tools'), 'enforced hard prohibition preserved')
-  assert.ok(text.includes('stop after 3 failed fix rounds'), 'bounded fix-round cap preserved')
+  assert.ok(text.includes('Read each worker\'s STATUS/FILES receipt'), 'receipt-driven dispatch rule stated')
+  assert.ok(text.includes('structurally blocked from generic delegation'), 'generic delegation hard prohibition preserved')
+  assert.ok(text.includes('### 6. Requirement corrections'), 'requirement-correction stop rule stated')
+  assert.ok(/stop after 3 failed fix rounds/i.test(text), 'bounded fix-round cap preserved')
 }
 
 // 2. Role sub-presets personas: bounded analysis / small-step verification / closed-criteria verdict
 {
   const byId = Object.fromEntries(ROLE_PRESETS.map((p) => [p.id, p]))
   const planText = personaOf(byId['orch-plan'])
-  assert.ok(planText.includes('Bounded analysis discipline'), 'plan has bounded analysis section')
+  assert.ok(planText.includes('Bounded read-only investigation / planning discipline'), 'plan has bounded analysis/investigation section')
   assert.ok(planText.includes('smallest independently verifiable'), 'plan slice granularity stated')
   assert.ok(planText.includes('Do not modify business source files'), 'plan read-only business boundary preserved')
   assert.ok(planText.includes('Do not delegate the work further'), 'plan no-recursive-delegation preserved')
