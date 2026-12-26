@@ -243,6 +243,64 @@ window.__ModuleLoader__.load({
         updateRole(key, { provider: provider, model: model, reasoningEffort: effort })
       }
 
+      const catalog = (state && state.catalog) || { ok: false, groups: [] }
+      const roleDefs = (state && state.roleDefs) || [
+        { key: 'plan', label: '计划', toolName: 'subagent_plan', summary: '核实需求与现状、拆解批次与验收标准' },
+        { key: 'exec', label: '执行', toolName: 'subagent_exec', summary: '实现改动并自跑验证' },
+        { key: 'verify', label: '验收', toolName: 'subagent_verify', summary: '独立运行构建与测试、核对验收标准' },
+      ]
+
+      function sharedGroups(source) {
+        const groups = []
+        roleDefs.forEach(function (def) {
+          const role = source && source[def.key]
+          if (!role || !role.provider || role.provider === 'inherit' || !role.model) return
+          let group = groups.find(function (item) { return item.model === role.model })
+          if (!group) { group = { model: role.model, members: [] }; groups.push(group) }
+          group.members.push({ def: def, role: role })
+        })
+        return groups.filter(function (group) { return group.members.length >= 2 })
+      }
+
+      function sharedCandidates(model) {
+        const result = []
+        if (!catalog || !catalog.ok || !Array.isArray(catalog.groups)) return result
+        catalog.groups.forEach(function (g) {
+          if (!g || !Array.isArray(g.models)) return
+          const modelInfo = g.models.find(function (m) { return m && m.id === model })
+          if (!modelInfo || result.some(function (c) { return c.provider === g.provider })) return
+          result.push({ provider: g.provider, label: g.label || g.provider, model: modelInfo })
+        })
+        return result
+      }
+
+      function applySharedProvider(model, provider) {
+        const group = sharedGroups(draft).find(function (item) { return item.model === model })
+        if (!group) return
+        const target = sharedCandidates(model).find(function (candidate) { return candidate.provider === provider })
+        if (!target) return
+        const changed = group.members.filter(function (member) { return member.role.provider !== target.provider })
+        if (!changed.length) return
+        const needsReset = target.model.effortsDeclared ? changed.filter(function (member) {
+          const effort = member.role.reasoningEffort || 'default'
+          return effort !== 'default' && !target.model.efforts.some(function (e) { return e.id === effort })
+        }) : []
+        if (needsReset.length) {
+          const message = '以下固定档位在 ' + (target.label || target.provider) + ' 的模型清单中未列出：' + needsReset.map(function (member) { return member.def.label + ' ' + member.role.reasoningEffort }).join('、') + '。切换后会重置为默认档位。继续切换？'
+          const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm(message) : false
+          if (!confirmed) return
+        }
+        const next = JSON.parse(JSON.stringify(draft))
+        changed.forEach(function (member) {
+          next[member.def.key].provider = target.provider
+          if (needsReset.some(function (reset) { return reset.def.key === member.def.key })) next[member.def.key].reasoningEffort = 'default'
+        })
+        setDraft(next)
+        setDirty(true)
+        setNotice('已把 ' + changed.map(function (member) { return member.def.label }).join('、') + ' 切到 ' + (target.label || target.provider) + '，点「保存」后生效' + (needsReset.length ? '；' + needsReset.map(function (member) { return member.def.label }).join('、') + ' 档位已重置为默认' : ''))
+        setError('')
+      }
+
       function save() {
         if (saving) return
         setSaving(true)
@@ -286,13 +344,6 @@ window.__ModuleLoader__.load({
           setError(String(e && e.message ? e.message : e))
         })
       }
-
-      const catalog = (state && state.catalog) || { ok: false, groups: [] }
-      const roleDefs = (state && state.roleDefs) || [
-        { key: 'plan', label: '计划', toolName: 'subagent_plan', summary: '核实需求与现状、拆解批次与验收标准' },
-        { key: 'exec', label: '执行', toolName: 'subagent_exec', summary: '实现改动并自跑验证' },
-        { key: 'verify', label: '验收', toolName: 'subagent_verify', summary: '独立运行构建与测试、核对验收标准' },
-      ]
 
       function onTabKeyDown(ev, idx) {
         let nextIdx = -1
@@ -376,7 +427,35 @@ window.__ModuleLoader__.load({
                 )
               )
             )
-          }) : null
+          }).concat(sharedGroups(draft).map(function (group) {
+            const candidates = sharedCandidates(group.model)
+            const counts = {}
+            group.members.forEach(function (member) { counts[member.role.provider] = (counts[member.role.provider] || 0) + 1 })
+            const providers = Object.keys(counts)
+            const currentCandidate = candidates.find(function (candidate) { return candidate.provider === providers[0] })
+            const mixed = providers.length > 1 || !currentCandidate
+            const description = mixed
+              ? '供应商混用：' + providers.map(function (provider) {
+                  const candidate = candidates.find(function (item) { return item.provider === provider })
+                  return (candidate ? candidate.label : provider) + ' × ' + counts[provider]
+                }).join('、')
+              : group.members.map(function (member) { return member.def.label }).join('、') + ' · 当前供应商 ' + currentCandidate.label
+            let control
+            if (!candidates.length) control = h('div', { className: 'rs-note' }, '无可用供应商，请刷新模型列表')
+            else if (candidates.length === 1 && group.members.every(function (member) { return member.role.provider === candidates[0].provider })) control = h('div', { className: 'rs-note' }, '仅此一家')
+            else {
+              const options = []
+              if (mixed) options.push(h('option', { key: 'placeholder', value: '', disabled: true }, '选择供应商切换…'))
+              candidates.forEach(function (candidate) {
+                const changedCount = group.members.filter(function (member) { return member.role.provider !== candidate.provider }).length
+                options.push(h('option', { key: candidate.provider, value: candidate.provider }, candidate.label + ' (' + candidate.provider + ') · 更改 ' + changedCount + ' 个 worker'))
+              })
+              control = h('select', { className: 'rs-select', 'data-shared-provider': group.model, value: mixed ? '' : providers[0], onChange: function (ev) { applySharedProvider(group.model, ev.target.value) } }, options)
+            }
+            return h('div', { key: 'shared-' + group.model, className: 'rs-card' },
+              h('div', { className: 'rs-card-head' }, h('span', { className: 'rs-title' }, '统一供应商 · ' + group.model), h('span', { className: 'rs-tool' }, '')),
+              h('div', { className: 'rs-summary' }, description), control)
+          })) : null
         ) : null,
         activeTab === 'modes' ? h('div', { role: 'tabpanel', id: 'rs-tabpanel-modes', 'aria-labelledby': 'rs-tab-modes' }, renderModesTab(h)) : null,
         activeTab === 'guide' ? h('div', { role: 'tabpanel', id: 'rs-tabpanel-guide', 'aria-labelledby': 'rs-tab-guide' }, renderGuideTab(h, copiedKey, copyExample)) : null,
