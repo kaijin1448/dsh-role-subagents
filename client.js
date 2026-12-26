@@ -146,7 +146,8 @@ window.__ModuleLoader__.load({
           h('ul', { className: 'rs-doc-ul' }, [
             h('li', { key: 'w1' }, '默认由主会话按上面的规则决定；老大你随时可以一句话指定（“这次必须做反向验收”或“只按这几条正向验收”）。'),
             h('li', { key: 'w2' }, '本页「模型设置」里的模型与推理档位只决定子代理用什么模型跑，正反两种验收模式共用「验收」这张卡。'),
-            h('li', { key: 'w3' }, '编排模式主会话可自己读文件/grep/短命令/小改（轻量自做），跨文件或要测试构建/运行确认的任务走三个同步角色工具；普通 subagent / workflow / ralph / wait_agent / create_goal 等已被禁用，根目录还隐藏了 Office/绘图/CUA/外部工具等大块 schema 减负。其它非编排预设下的普通 subagent 不受本页影响。三个内部角色预设在预设下拉框里隐藏是刻意设计。'),
+            h('li', { key: 'w3' }, '编排模式主会话不能直接使用任何工作工具（read/grep/glob/write/edit/apply_patch/pwsh/web_search/CUA 等均硬禁并从工具目录隐藏），查证走 subagent_plan、实现走 subagent_exec、验收走 subagent_verify，全部同步阻塞返回 STATUS/FILES 或 VERDICT 回执；根工具目录按严格白名单只保留角色三工具/memory/todo/ask/skill。普通 subagent / workflow / ralph / wait_agent / create_goal 也禁用。其它非编排预设不受本页影响；三个内部角色预设在预设下拉框里隐藏是刻意设计。'),
+            h('li', { key: 'w5' }, '任务预算：每片硬预算默认 计划约 12 分钟 / 执行约 20 分钟 / 验收约 12 分钟，到点工具会终止并保留已落盘改动；worker 契约同时给约 75% 软目标（~25 次工具调用），到点先汇报完成/未完成/卡点；根提示词限制单目标约 8 片、2 次聚焦重试、3 轮修复后必须停下报告，不无限派 worker。'),
           ]),
         ]),
       ]

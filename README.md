@@ -1,6 +1,6 @@
 # dsh-role-subagents
 
-当前版本：0.1.7
+当前版本：0.1.8
 
 为 DeepSeek Harness「编排模式」（预设 ID `orchestrator`）的三类角色子 agent —— 计划（`subagent_plan`）、执行（`subagent_exec`）、验收（`subagent_verify`）—— 提供模型与推理档位配置面板和角色预设；正向验收与反向验收合并共用「验收」角色。
 
@@ -17,8 +17,9 @@
 - **调用方不可改路由**：`plan` / `exec` 工具入参只有 `description` / `prompt` / `name`；`verify` 多一个可选 `mode`（枚举 `verify` / `reverse`）。全部 `additionalProperties: false` 并在 `execute` 内自做参数 schema 校验，拒绝一切模型参数与非法参数（报 `INVALID_ARGS`、零子代理产生）。
 - **同步阻塞派活（替代 `wait_agent` 轮询）**：`subagent_plan` / `subagent_exec` / `subagent_verify` 使用宿主 `startActivation` 的 `delivery: 'caller'` 并 `await activation.result`——工具调用一直等到子代理完成，直接把它的最终报告作为工具结果返回。主会话不会被中途进度消息或超时反复唤醒，也不再需要 `wait_agent` / `list_agents` 轮询；在一条回复里同时发出多个互不冲突的 `subagent_exec` 即可真并发执行、整批返回。
 - **工具内瞬时故障自动重试**：子代理遇到网关 400 `Upstream request failed` / `upstream_error`、`ECONNRESET`、连接超时、流空闲超时、HTTP2 流错误、429/5xx 等瞬时故障时，工具内部按 15s / 35s 退避自动重试（最多 3 次尝试），不再由根会话在故障窗口内反复从零派新 worker。子请求默认 `maxTokens` 上限 32768（避免继承 128k 输出预算撑爆上游窗口），并传 `maxDepth` 禁止子代理继续套娃；单次尝试超 30 分钟主动终止防失控。取消根会话会通过 `exec.signal` 立即级联终止子代理。
-- **Router-kit-t 风格根权限（轻量自做、重活派工）+ 根/角色双层硬守卫**：插件在宿主入口即安装 `installOrchestratorGuard`（即使 profile 静态声明了 `orchestrator` 预设也生效）。根会话保留普通工作工具（`read`/`glob`/`grep`/`edit`/`write`/`apply_patch`/`pwsh`/`bash`/`read_image`/`web_search`）用于上下文足够的单文件轻量工作，不再为一处小改先起 worker；硬拒并隐藏泛用派活/循环/绕过工具（`subagent`/`subagent_fork`/`workflow`/`ralph`/`wait_agent`/`list_agents`/`send_message`/`interrupt_agent`/`create_goal`/`update_goal`/`get_goal`/`codebuddy_ask`/`mcp__context-mode__ctx_execute`/`ctx_batch`），跨文件、测试/构建、调用链排查、权限/密钥/破坏性操作与运行确认仍派角色工具。根工具目录按家族**动态裁剪**（基于宿主 `getAll(agent)` 枚举，去掉 craft-anything、context-mode、draw、office/pptx/pptd、cua、rea、timeline/session/terminal/purge/job、MCP resource 等约 100KB 的近期会话 schema 大头），保留角色工具、工作工具、memory、todo、ask 与 `mcp__codegraph__*`；角色 worker 仍禁用 `send_message`/`ask_user_question`/`codebuddy_ask`/`create_goal`/`subagent*`/`workflow`/`ralph`/`wait_agent`/`ctx_resume` 并从目录移除（这些宿主层工具仅从角色预设移除不够，需守卫兜底），同时注入「一次性自包含最终报告」契约。
-- **派活纪律与回执（对齐 router-kit-t）**：尺寸判定（轻量自做/重活派工）；同一回复批量并发只读/独立工具调用、同文件写串行；非轻量任务先记紧凑账本（切片/角色/文件/批次/依赖/验收）；每片 brief 必含文件范围（或唯一绝对根目录）、可改不变式、依赖假设、封闭验收/检查命令、软预算与止损（默认约 10–15 分钟 / 25 次工具调用，到点停手报断点）、收尾清理；同批最多 4 片；plan/exec worker 最终报告前两行固定 `STATUS: ready|blocked|failed` 与 `FILES: <路径|none>`，verify 首行固定 `VERDICT: PASS|FAIL|BLOCKED`，工具据此判定业务成败（宿主 completed 但 STATUS blocked/failed 会标为 error 并保留 partial）；普通重试最多 2 次后标 blocked；需求更正立即停手；根内联编辑遵循 oldString 三行上下文纪律。
+- **结构性强制派工 + 根白名单工具目录 + 根/角色双层硬守卫**：插件在宿主入口即安装 `installOrchestratorGuard`（即使 profile 静态声明了 `orchestrator` 预设也生效）。根会话**不允许任何工作工具**：`read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`pwsh`/`bash`/`run_code`/`read_image`/`web_search`/`web_fetch`/CUA/`mcp__context-mode__ctx_execute`/`ctx_batch` 以及泛用派活/循环工具（`subagent`/`subagent_fork`/`workflow`/`ralph`/`wait_agent`/`list_agents`/`send_message`/`interrupt_agent`/`create_goal`/`codebuddy_ask`）一律在执行前硬拒，并由宿主 `getAll(agent)` 枚举做**严格白名单目录掩码**——根只能看到 `subagent_plan`/`subagent_exec`/`subagent_verify`/`todo_write`/`ask_user_question`/`exit_plan_mode`/`get_goal`/`update_goal`/`memory_*`/`skill`（约 12 个，schema 约 5–8KB）。原因：实测放开轻量工作工具后 flash 类根模型会自己连调 300–570 次工具、一次都不派 worker，因此查证/改代码/跑命令/验收全部改走同步角色工具。角色 worker 保留完整工作/Office/REA/MCP 工具，但仍禁用 `send_message`/`ask_user_question`/`codebuddy_ask`/`create_goal`/`subagent*`/`workflow`/`ralph`/`wait_agent`/`ctx_resume` 并从目录移除（宿主层工具仅从角色预设移除不够）。
+- **派活纪律与回执**：小任务也直接交给一个角色 worker 做完（查证用 `subagent_plan`、执行用 `subagent_exec`），不为一处小改开多阶段流水线；同一回复可并发派多个互不冲突的角色工具调用（同批最多 4 片），同文件/共享不变式合并或串行；非轻量任务先记紧凑 `todo_write` 账本（切片/角色/文件/批次/依赖/验收）；每片 brief 必含文件范围（或唯一绝对根目录）、可改不变式、依赖假设、封闭验收与检查命令、软预算止损（默认约 10–15 分钟 / 25 次工具调用，到点停手报断点）、收尾清理；plan/exec worker 最终报告前两行固定 `STATUS: ready|blocked|failed` 与 `FILES: <路径|none>`，verify 首行固定 `VERDICT: PASS|FAIL|BLOCKED`，工具据此判定业务成败（宿主 completed 但 STATUS blocked/failed 会标为 error 并保留 partial）；普通重试最多 2 次后标 blocked；瞬时网络/网关错误已在工具内自动退避重试不重派；需求更正立即停手。
+- **任务预算机制**：三层预算——①每片硬预算由角色工具执行（默认 `plan` 约 12 分钟、`exec` 约 20 分钟、`verify` 约 12 分钟，可用插件 config `budgetsMs` / `budgetMinutes` 覆盖），到点强制终止并在 5 秒宽限期抓取 partial 输出；②worker 契约写入硬预算与约 75% 软目标（~25 次工具调用），到点先收尾报告完成/未完成/卡点；③根提示词目标级预算：每片 brief 必写预算，单目标超过约 8 片、或 2 次聚焦重试/3 轮修复仍未验收通过时停下向用户报告，不再继续派 worker。token/成本硬上限暂不做（易误杀长构建），如需可后续接入用量软阈值。
 - **运行时巡检减负**：角色预设巡检默认间隔 15 秒，已挂载工具时跳过 `registry.diagnostic` 全树诊断。
 
 ## 吸收的工作流方法：任务分级 / 有限分析 / 小步快验证
@@ -27,7 +28,7 @@
 
 融合落点（由 `lib/method-prompts.js` 统一维护，保证包内预设与运行时角色预设同源）：
 
-- **`orchestrator` 主提示词**：新增 `Bounded sizing, batching and dispatch discipline` 小节——轻量自做/重活派工尺寸规则、同轮批处理、`todo_write` 紧凑账本、最小可独立验证切分、派活五要素+预算止损+收尾清理、STATUS/FILES 与 VERDICT 回执驱动、瞬时故障工具内重试不重派、普通重试最多 2 次/修复最多 3 轮、需求更正立即停手。根工作工具仅限轻量自用，泛用派活/循环工具仍硬禁。
+- **`orchestrator` 主提示词**：新增 `Bounded sizing, batching and dispatch discipline` 小节——轻量自做/重活派工尺寸规则、同轮批处理、`todo_write` 紧凑账本、最小可独立验证切分、派活五要素+预算止损+收尾清理、STATUS/FILES 与 VERDICT 回执驱动、瞬时故障工具内重试不重派、普通重试最多 2 次/修复最多 3 轮、需求更正立即停手。根会话不直接使用任何工作工具，查证与执行全部经同步角色工具；泛用派活/循环工具同样硬禁。
 - **`orch-plan`**：硬预算约 15–20 次工具调用内收敛目标/验收/领域边界/不变量，禁止 30–40 分钟全仓漫游；未知项给最便宜的探测方案而非无尽调研；切片按最小可独立验证粒度划分。
 - **`orch-exec`**：小步修改—立即验证循环；项目有测试框架时新行为/缺陷先写表征测试（红→绿）；失败原地最小改动重跑，不扩大范围、不推倒重来。
 - **`orch-verify` 与工具描述**：内置正（封闭条款不自行加码）反（证伪与反例探测）两套纪律，由 `subagent_verify` 的 `mode` 参数触发并由工具代码硬注入反向简报；两种模式首行统一 `VERDICT: PASS / FAIL / BLOCKED` 格式。

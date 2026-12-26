@@ -23,14 +23,14 @@ function personaOf(preset) {
   assert.ok(text.includes('Use `mode: "reverse"` ONLY when') && text.includes('3-5 concrete falsifiable propositions'), 'reverse mode reserved for high-risk / explicit / disputed cases with falsifiable propositions')
   assert.ok(/synchronous/i.test(text) && /never (?:call|poll).{0,12}wait_agent/i.test(text), 'orchestrator taught synchronous role tools and never to poll wait_agent')
   assert.equal(text.includes('subagent_reverse'), false, 'orchestrator prompt never references removed subagent_reverse tool')
-  assert.ok(text.includes('light work inline, heavy work delegated'), 'light-work-inline / heavy-work-delegated sizing rule stated')
-  assert.ok(/batch independent tool calls in ONE assistant response/i.test(text), 'same-response tool batching rule stated')
+  assert.ok(/never do the work yourself/i.test(text) && text.includes('structurally blocked and hidden'), 'root strictly forbidden from doing work itself')
+  assert.ok(/batch dispatches in ONE assistant response/i.test(text), 'same-response parallel dispatch batching rule stated')
   assert.ok(text.includes('smallest independently verifiable'), 'slice granularity rule stated')
   assert.ok(text.includes('todo_write'), 'uses real todo_write tool for ledger')
   assert.ok(text.includes('in place') || text.includes('in-place'), 'in-place fix loop stated')
   // Hard boundaries that lim-any did not have must remain intact
-  assert.ok(text.includes('Read each worker\'s STATUS/FILES receipt'), 'receipt-driven dispatch rule stated')
-  assert.ok(text.includes('structurally blocked from generic delegation'), 'generic delegation hard prohibition preserved')
+  assert.ok(text.includes('Read worker receipts before chaining') && text.includes('STATUS: ready'), 'receipt-driven dispatch rule stated')
+  assert.ok(text.includes('Your tool catalog is masked by strict allowlist'), 'strict allowlist root catalog stated')
   assert.ok(text.includes('### 6. Requirement corrections'), 'requirement-correction stop rule stated')
   assert.ok(/stop after 3 failed fix rounds/i.test(text), 'bounded fix-round cap preserved')
 }

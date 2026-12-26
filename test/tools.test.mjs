@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply, makeTool, isTransientRoleError } from '../lib/tools.js'
+import { apply, makeTool, isTransientRoleError, resolveRoleBudgetMs, ROLE_BUDGET_DEFAULTS_MS } from '../lib/tools.js'
 import { createStore, ROLE_DEFS } from '../lib/store.js'
 
 function completedResult(text) {
@@ -254,13 +254,60 @@ try {
       const ctxSpy = { logger: { warn() {} }, subagents: { async startActivation(spec) { seen.push(spec.prompt[0].text); return { name: 'x', result: Promise.resolve(completedResult('STATUS: ready\nFILES: none')), async dispose() {} } } } }
       const toolSpy = makeTool(ctxSpy, store, 'exec', ROLE_DEFS.exec)
       await toolSpy.execute({ description: 'd', prompt: 'do' }, { agent: parentR })
-      assert.ok(seen[0].includes('[RECEIPT FORMAT') && seen[0].includes('STATUS: ready | blocked | failed') && seen[0].includes('Soft budget') && seen[0].includes('verify that root exists'))
+      assert.ok(seen[0].includes('[RECEIPT FORMAT') && seen[0].includes('STATUS: ready | blocked | failed') && seen[0].includes('Hard slice budget') && seen[0].includes('verify that root exists'))
       const ctxV = { logger: { warn() {} }, subagents: { async startActivation(spec) { seen.push(spec.prompt[0].text); return { name: 'v', result: Promise.resolve(completedResult('VERDICT: PASS\nFILES: none')), async dispose() {} } } } }
       await makeTool(ctxV, store, 'verify', ROLE_DEFS.verify).execute({ description: 'v', prompt: 'check' }, { agent: parentR })
       assert.ok(seen[1].includes('[RECEIPT FORMAT — verifier]') && seen[1].includes('VERDICT: PASS'))
     } finally {
       fs.rmSync(mkKeepDir, { recursive: true, force: true })
     }
+  }
+
+  // --- Per-role task budgets: defaults, config override, and timeout keeps partial progress ---
+  {
+    assert.equal(ROLE_BUDGET_DEFAULTS_MS.plan, 12 * 60 * 1000)
+    assert.equal(ROLE_BUDGET_DEFAULTS_MS.exec, 20 * 60 * 1000)
+    assert.equal(ROLE_BUDGET_DEFAULTS_MS.verify, 12 * 60 * 1000)
+    assert.equal(resolveRoleBudgetMs('plan'), 12 * 60 * 1000)
+    assert.equal(resolveRoleBudgetMs('exec', { budgetMinutes: { exec: 7 } }), 7 * 60 * 1000)
+    assert.equal(resolveRoleBudgetMs('verify', { budgetsMs: { verify: 1234 } }), 1234)
+    assert.equal(resolveRoleBudgetMs('exec', { attemptTimeoutMs: 99 }), 99, 'legacy attemptTimeoutMs override wins for tests')
+
+    const store = createStore({ file: path.join(dir, 'roles.json') })
+    let disposed = 0
+    const slowCtx = {
+      logger: { warn() {} },
+      subagents: {
+        async startActivation(spec) {
+          let resolveResult
+          const result = new Promise((r) => { resolveResult = r })
+          return {
+            name: 'slow-' + spec.label,
+            result,
+            async dispose() {
+              disposed++
+              resolveResult({ stopReason: 'aborted', output: [{ type: 'text', text: 'partial edits at Foo.cs kept on disk' }] })
+            },
+          }
+        },
+      },
+    }
+    const slowTool = makeTool(slowCtx, store, 'exec', ROLE_DEFS.exec, { budgetsMs: { exec: 30 } })
+    const parentT = { model: { current: () => ({ provider: 'p', model: 'm' }) }, session: { header: { delegationDepth: 0 } } }
+    const t0 = Date.now()
+    // Keep the event loop alive: the tool's budget timer is unref'd by design.
+    const keepAlive = setTimeout(() => {}, 2000)
+    let rTimeout
+    try {
+      rTimeout = await slowTool.execute({ description: 'over budget', prompt: 'roam forever' }, { agent: parentT })
+    } finally {
+      clearTimeout(keepAlive)
+    }
+    assert.equal(rTimeout.kind, 'error')
+    assert.ok(Date.now() - t0 < 2000, 'hard budget terminates promptly instead of waiting the default 20 minutes')
+    assert.ok(rTimeout.text.includes('预算上限') && rTimeout.text.includes('partial edits at Foo.cs kept on disk'), 'timeout keeps partial progress in the failure report')
+    assert.ok(disposed >= 1, 'timeout disposes the child')
+    assert.ok(rTimeout.text.includes('不要从零重跑') || rTimeout.text.includes('更小的独立切片'), 'timeout tells root to narrow the slice instead of restating the whole task')
   }
 
   console.log('tools.test.mjs PASS')

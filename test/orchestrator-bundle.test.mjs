@@ -62,68 +62,66 @@ if (appModules && fs.existsSync(appModules)) {
   }
 }
 
-// Behavior test for enforce-orchestrator plugin (root light-work allowed, generic delegation/loops denied,
-// dynamic heavy-family catalog trimming, worker denials, mask lifecycle)
+// Behavior test for enforce-orchestrator plugin: strict root allowlist (zero work tools),
+// deny-everything-else pre-execute guard, allowlist catalog mask, worker denials, lifecycle.
 {
   const handlers = new Map()
+  const ROOT_ALLOWED = ['subagent_plan', 'subagent_exec', 'subagent_verify', 'todo_write', 'ask_user_question', 'exit_plan_mode', 'get_goal', 'update_goal', 'memory_search', 'memory_write', 'memory_status', 'skill']
   const visible = [
-    'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh', 'bash', 'read_image', 'web_search',
-    'todo_write', 'ask_user_question', 'skill', 'memory_search', 'memory_write', 'memory_status',
-    'subagent_plan', 'subagent_exec', 'subagent_verify',
-    'subagent', 'subagent_fork', 'workflow', 'ralph', 'wait_agent', 'list_agents', 'send_message', 'interrupt_agent', 'create_goal', 'update_goal', 'get_goal', 'codebuddy_ask',
+    ...ROOT_ALLOWED,
+    'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh', 'bash', 'run_code', 'read_image', 'web_search', 'web_fetch', 'cua', 'cua_run_code',
     'mcp__context-mode__ctx_execute', 'mcp__context-mode__ctx_batch', 'mcp__context-mode__ctx_resume',
-    'mcp__craftanything__core_investigation_show', 'mcp__craftanything__list_toolsets',
-    'tool_draw_image', 'tool_draw_video', 'cua', 'cua_run_code',
-    'pptx_master_author', 'pptd_render', 'ppt_list_templates', 'office_template_write',
-    'rea', 'rea_update', 'rea_doctor', 'parallax_review', 'timeline_tree', 'session_search', 'terminal_open', 'purge_status', 'job_output',
-    'install_local_workbench', 'load_workspace_dependencies', 'read_mcp_resource', 'list_mcp_resources',
-    'mcp__codegraph__codegraph_explore',
+    'subagent', 'subagent_fork', 'workflow', 'ralph', 'wait_agent', 'list_agents', 'send_message', 'interrupt_agent', 'create_goal', 'codebuddy_ask',
+    'mcp__craftanything__core_investigation_show', 'mcp__craftanything__list_toolsets', 'tool_draw_image', 'tool_draw_video',
+    'pptx_master_author', 'pptd_render', 'ppt_list_templates', 'office_template_write', 'rea', 'rea_update', 'rea_doctor', 'parallax_review',
+    'timeline_tree', 'session_search', 'terminal_open', 'purge_status', 'job_output', 'install_local_workbench', 'load_workspace_dependencies',
+    'read_mcp_resource', 'list_mcp_resources', 'mcp__codegraph__codegraph_explore',
   ]
   const agentStore = {}
   const fakeCtx = {
     on(event, fn) { handlers.set(event, fn) },
     effect() {},
-    tools: { getAll(agent) { return visible.map((name) => ({ name })) } },
+    tools: { getAll() { return visible.map((name) => ({ name })) } },
     agents: { list: () => Object.values(agentStore), get: (id) => agentStore[id] },
   }
   enforceSelfRef.apply(fakeCtx)
-  enforceSelfRef.apply(fakeCtx) // idempotent on same ctx
+  enforceSelfRef.apply(fakeCtx) // idempotent
   const handler = handlers.get('tools/pre-execute')
   assert.equal(typeof handler, 'function')
   const nextOk = async () => ({ kind: 'next-ok' })
   const ag = (preset, depth) => ({ session: { header: { agentPreset: preset, delegationDepth: depth } } })
 
-  // Root hard denials: generic delegation / loop / bypass tools — next() must never run (zero side effects)
+  // Root: only the allowlist passes; EVERY work/bypass tool is denied before next() runs
   let nextCalls = 0
   const nextCount = async () => { nextCalls++; return { kind: 'next-ok' } }
-  for (const bad of ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'wait_agent', 'list_agents', 'send_message', 'interrupt_agent', 'create_goal', 'update_goal', 'get_goal', 'codebuddy_ask', 'mcp__context-mode__ctx_execute', 'mcp__context-mode__ctx_batch']) {
-    const r = await handler({ name: bad, agent: ag('orchestrator', 0) }, nextCount)
-    assert.equal(r.kind, 'deny', 'root denied: ' + bad)
+  for (const ok of ROOT_ALLOWED) {
+    assert.equal((await handler({ name: ok, agent: ag('orchestrator', 0) }, nextOk)).kind, 'next-ok', 'root allowed: ' + ok)
+  }
+  const rootDenied = ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh', 'bash', 'run_code', 'read_image', 'web_search', 'web_fetch', 'cua', 'cua_run_code',
+    'mcp__context-mode__ctx_execute', 'mcp__context-mode__ctx_batch', 'subagent', 'subagent_fork', 'workflow', 'ralph', 'wait_agent', 'list_agents', 'send_message', 'interrupt_agent', 'create_goal', 'codebuddy_ask',
+    'mcp__craftanything__core_investigation_show', 'pptx_master_author', 'office_template_write', 'timeline_tree', 'job_output', 'mcp__codegraph__codegraph_explore', 'some-future-mcp-tool']
+  for (const bad of rootDenied) {
+    assert.equal((await handler({ name: bad, agent: ag('orchestrator', 0) }, nextCount)).kind, 'deny', 'root denied: ' + bad)
   }
   assert.equal(nextCalls, 0, 'denied root calls never execute next()')
 
-  // Root work tools + role tools + memory/ask/todo are allowed (router-kit-t "light work inline")
-  for (const ok of ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh', 'bash', 'read_image', 'web_search', 'subagent_plan', 'subagent_exec', 'subagent_verify', 'todo_write', 'ask_user_question', 'memory_search', 'skill']) {
-    assert.equal((await handler({ name: ok, agent: ag('orchestrator', 0) }, nextOk)).kind, 'next-ok', 'root allowed: ' + ok)
-  }
-  // Other presets untouched; depth-1 non-role workers keep work tools
-  for (const ok of ['read', 'pwsh', 'subagent', 'workflow']) {
+  // Other presets unaffected; depth-1 non-role orchestrator children keep work tools; role workers keep work tools too
+  for (const ok of ['read', 'pwsh', 'subagent', 'workflow', 'mcp__context-mode__ctx_execute']) {
     assert.equal((await handler({ name: ok, agent: ag('standard', 0) }, nextOk)).kind, 'next-ok', 'standard preset unaffected: ' + ok)
   }
   assert.equal((await handler({ name: 'read', agent: ag('orchestrator', 1) }, nextOk)).kind, 'next-ok', 'depth-1 non-role child keeps work tools')
 
-  // Role worker denials (host-layer tools included) — next() zero calls
+  // Role workers: host/control/loop tools denied, work tools allowed
   nextCalls = 0
-  for (const bad of ['send_message', 'create_goal', 'update_goal', 'get_goal', 'wait_agent', 'list_agents', 'interrupt_agent', 'subagent', 'subagent_fork', 'workflow', 'ralph', 'mcp__context-mode__ctx_resume', 'ask_user_question', 'codebuddy_ask']) {
-    const r = await handler({ name: bad, agent: ag('orch-exec', 1) }, nextCount)
-    assert.equal(r.kind, 'deny', 'role worker denied: ' + bad)
+  for (const bad of ['send_message', 'create_goal', 'update_goal', 'get_goal', 'wait_agent', 'list_agents', 'interrupt_agent', 'subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'mcp__context-mode__ctx_resume', 'ask_user_question', 'codebuddy_ask']) {
+    assert.equal((await handler({ name: bad, agent: ag('orch-exec', 1) }, nextCount)).kind, 'deny', 'role worker denied: ' + bad)
   }
   assert.equal(nextCalls, 0, 'denied worker calls never execute next()')
-  for (const ok of ['read', 'edit', 'pwsh', 'write', 'apply_patch']) {
+  for (const ok of ['read', 'edit', 'pwsh', 'write', 'apply_patch', 'glob', 'grep', 'web_search', 'mcp__codegraph__codegraph_explore']) {
     assert.equal((await handler({ name: ok, agent: ag('orch-exec', 1) }, nextOk)).kind, 'next-ok', 'role worker allowed: ' + ok)
   }
 
-  // Dynamic tool-catalog masks via agent.ctx.tools.restrict on agent/created
+  // Strict allowlist catalog mask: root deny = all non-allowed visible names
   const restricted = []
   const created = handlers.get('agent/created')
   assert.equal(typeof created, 'function')
@@ -136,31 +134,31 @@ if (appModules && fs.existsSync(appModules)) {
   await created({ agent: agentStore['root-1'] })
   assert.equal(restricted.length, 1)
   const rootDeny = restricted[0].filter.deny
-  for (const hard of ['subagent', 'workflow', 'wait_agent', 'create_goal', 'codebuddy_ask', 'mcp__context-mode__ctx_execute']) {
-    assert.ok(rootDeny.includes(hard), 'root mask includes hard deny: ' + hard)
+  for (const allowed of ROOT_ALLOWED) {
+    assert.equal(rootDeny.includes(allowed), false, 'root mask must keep allowed tool: ' + allowed)
   }
-  for (const heavy of ['mcp__craftanything__core_investigation_show', 'tool_draw_image', 'cua_run_code', 'pptx_master_author', 'office_template_write', 'rea', 'timeline_tree', 'session_search', 'terminal_open', 'purge_status', 'job_output', 'read_mcp_resource']) {
-    assert.ok(rootDeny.includes(heavy), 'root mask trims heavy family: ' + heavy)
+  for (const forbidden of ['read', 'write', 'edit', 'pwsh', 'grep', 'web_search', 'cua_run_code', 'mcp__context-mode__ctx_execute', 'subagent', 'workflow', 'wait_agent', 'create_goal', 'codebuddy_ask', 'mcp__craftanything__core_investigation_show', 'pptx_master_author', 'office_template_write', 'timeline_tree', 'mcp__codegraph__codegraph_explore', 'tool_draw_image']) {
+    assert.ok(rootDeny.includes(forbidden), 'root mask must deny/remove: ' + forbidden)
   }
-  for (const keep of ['read', 'write', 'edit', 'apply_patch', 'pwsh', 'glob', 'grep', 'subagent_plan', 'subagent_exec', 'subagent_verify', 'todo_write', 'ask_user_question', 'memory_search', 'mcp__codegraph__codegraph_explore']) {
-    assert.equal(rootDeny.includes(keep), false, 'root mask must keep: ' + keep)
-  }
-  assert.equal(rootDeny.includes('run_code'), false, 'run_code never passed to tools.restrict (host throws on it)')
-  assert.ok(rootDeny.length < visible.length - 10, 'root mask actually shrinks the catalog')
+  assert.equal(rootDeny.includes('run_code'), false, 'run_code never passed to tools.restrict (host throws on it); pre-execute still denies it')
+  assert.ok(rootDeny.length >= visible.length - ROOT_ALLOWED.length, 'root mask removes all non-allowed visible tools')
+  assert.equal(rootDeny.includes(ROOT_ALLOWED[0]), false)
 
+  // Worker mask keeps work tools, hides host/control ones
   agentStore['w-1'] = mkMaskedAgent('w-1', 'orch-verify', 1)
   await created({ agent: agentStore['w-1'] })
   const wMask = restricted.find((r) => r.id === 'w-1')
-  for (const bad of ['send_message', 'mcp__context-mode__ctx_resume', 'ask_user_question', 'codebuddy_ask', 'ralph', 'workflow']) {
+  for (const bad of ['send_message', 'mcp__context-mode__ctx_resume', 'ask_user_question', 'codebuddy_ask', 'ralph', 'workflow', 'wait_agent']) {
     assert.ok(wMask.filter.deny.includes(bad), 'worker mask includes: ' + bad)
   }
   assert.equal(wMask.filter.deny.includes('read'), false)
+  assert.equal(wMask.filter.deny.includes('pwsh'), false)
 
   agentStore['std-1'] = mkMaskedAgent('std-1', 'standard', 0)
   await created({ agent: agentStore['std-1'] })
   assert.equal(restricted.some((r) => r.id === 'std-1'), false, 'non-orchestrator standard agents not masked')
 
-  // Preset switch disposes stale masks
+  // Preset switch disposes stale root masks
   let disposed = 0
   const switchable = {
     id: 'sw-1',
