@@ -158,6 +158,82 @@ if (appModules && fs.existsSync(appModules)) {
   await created({ agent: agentStore['std-1'] })
   assert.equal(restricted.some((r) => r.id === 'std-1'), false, 'non-orchestrator standard agents not masked')
 
+  // FAIL-OPEN: a session SWITCHED to another live preset (header still says orchestrator) must not be locked
+  // by the orchestrator allowlist. This was a real bug: switching to `minimal` left header.agentPreset='orchestrator'
+  // while the live composition had no role tools, and the strict allowlist removed every usable tool.
+  {
+    const minimalRestricted = []
+    const minimalAgent = {
+      id: 'min-1',
+      session: { header: { agentPreset: 'orchestrator', delegationDepth: 0 } },
+      ctx: {
+        get: (svc) => (svc === 'agentPresets' ? { composedPreset: () => 'minimal' } : undefined),
+        tools: {
+          getAll: () => ['cua_run_code', 'memory_search', 'memory_status', 'memory_write'].map((name) => ({ name })),
+          restrict: (f) => { minimalRestricted.push(f); return () => {} },
+        },
+      },
+    }
+    agentStore['min-1'] = minimalAgent
+    await created({ agent: minimalAgent })
+    const nextMin = async () => ({ kind: 'next-ok' })
+    for (const tool of ['read', 'write', 'pwsh', 'cua_run_code', 'run_code']) {
+      assert.equal((await handler({ name: tool, agent: minimalAgent }, nextMin)).kind, 'next-ok', 'live minimal preset must fail open for: ' + tool)
+    }
+    assert.equal(minimalRestricted.length, 0, 'no strict root mask applied in live minimal preset')
+  }
+
+  // FAIL-OPEN: live preset is orchestrator but role tools are missing -> do not leave the dialog with zero usable tools.
+  {
+    const noRoleRestricted = []
+    const noRoleAgent = {
+      id: 'norole-1',
+      session: { header: { agentPreset: 'orchestrator', delegationDepth: 0 } },
+      ctx: {
+        get: (svc) => (svc === 'agentPresets' ? { composedPreset: () => 'orchestrator' } : undefined),
+        tools: {
+          getAll: () => ['read', 'pwsh', 'write', 'memory_search', 'cua_run_code'].map((name) => ({ name })),
+          restrict: (f) => { noRoleRestricted.push(f); return () => {} },
+        },
+      },
+    }
+    agentStore['norole-1'] = noRoleAgent
+    await created({ agent: noRoleAgent })
+    const nextNoRole = async () => ({ kind: 'next-ok' })
+    for (const tool of ['read', 'write', 'pwsh', 'run_code', 'cua_run_code']) {
+      assert.equal((await handler({ name: tool, agent: noRoleAgent }, nextNoRole)).kind, 'next-ok', 'missing role tools must fail open for: ' + tool)
+    }
+    assert.equal(noRoleRestricted.length, 0, 'no allowlist mask when role tools are missing')
+  }
+
+  // LIVE preset switch: orchestrator -> minimal must dispose the strict mask, and switching back re-applies it.
+  {
+    let livePreset = 'orchestrator'
+    let disposedLive = 0
+    let appliedLive = 0
+    const liveAgent = {
+      id: 'live-sw-1',
+      session: { header: { agentPreset: 'orchestrator', delegationDepth: 0 } },
+      ctx: {
+        get: (svc) => (svc === 'agentPresets' ? { composedPreset: () => livePreset } : undefined),
+        tools: {
+          getAll: () => [...ROOT_ALLOWED, 'read', 'write', 'pwsh', 'cua_run_code'].map((name) => ({ name })),
+          restrict: () => { appliedLive++; return () => { disposedLive++ } },
+        },
+      },
+    }
+    agentStore['live-sw-1'] = liveAgent
+    await created({ agent: liveAgent })
+    assert.ok(appliedLive >= 1, 'orchestrator with role tools applies strict mask')
+    livePreset = 'minimal'
+    await handlers.get('session/event')({ id: 'live-sw-1' }, { type: 'agent-preset/selected' })
+    assert.ok(disposedLive >= 1, 'switching to a non-orchestrator live preset disposes the strict mask')
+    assert.equal((await handler({ name: 'read', agent: liveAgent }, async () => ({ kind: 'next-ok' }))).kind, 'next-ok', 'after switch, read is allowed again')
+    livePreset = 'orchestrator'
+    await handlers.get('session/event')({ id: 'live-sw-1' }, { type: 'agent-preset/selected' })
+    assert.ok(appliedLive >= 2, 'switching back to orchestrator re-applies the strict mask')
+  }
+
   // Preset switch disposes stale root masks
   let disposed = 0
   const switchable = {
