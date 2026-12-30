@@ -152,8 +152,6 @@ walk(tree).filter((n) => n.props && n.props.role === 'tab')[1].props.onClick()
 tree = render(mod.Panel)
 assert.ok(walk(tree).some((n) => n.props && n.props.className === 'rs-dirty-dot'), 'dirty dot stays visible while viewing another tab')
 
-console.log('panel-tabs.test.mjs PASS')
-
 const roleDefs = [
   { key: 'plan', label: '计划', toolName: 'plan', summary: '计划' },
   { key: 'exec', label: '执行', toolName: 'exec', summary: '执行' },
@@ -190,100 +188,141 @@ async function mountSharedPanel(payload, confirm = () => true, fetchCalls = []) 
   return { render: renderShared, Panel: sharedMod.Panel, get tree() { return sharedTree }, refresh() { sharedTree = renderShared(sharedMod.Panel); return sharedTree } }
 }
 function sharedCard(tree) {
-  const select = sharedSelect(tree)
-  return walk(tree).find((n) => n.type === 'div' && n.props && n.props.className === 'rs-card' && n.props.children.includes(select))
+  return walk(tree).find((n) => n.props.className === 'rs-card' && textOf(n).startsWith('统一供应商'))
 }
 function sharedSelect(tree) { return walk(tree).find((n) => n.type === 'select' && n.props && n.props['data-shared-provider'] !== undefined) }
-
-// Mixed providers share a model, expose a placeholder, unique candidates, and change only affected draft members.
-{
-  const payload = makeSharedFixture({ plan: role('example-provider', 'main-model'), exec: role('second-provider', 'main-model'), verify: role() })
-  const calls = []
-  const app = await mountSharedPanel(payload, () => true, calls)
-  let tree = app.tree
-  assert.ok(textOf(sharedCard(tree)).includes('统一供应商 · main-model'))
-  assert.ok(textOf(sharedCard(tree)).includes('供应商混用：Example × 1、Second × 1'))
-  const select = sharedSelect(tree)
-  assert.equal(select.props.value, '')
-  assert.equal(select.props.children[0].props.value, '')
-  assert.ok(select.props.children.some((o) => textOf(o).includes('Third (third-provider) · 更改 2 个 worker')))
-  assert.equal(select.props.children.filter((o) => o.props && o.props.value === 'third-provider').length, 1)
-  assert.equal(select.props.children.some((o) => o.props && o.props.value === 'other-provider'), false)
-  select.props.onChange({ target: { value: 'third-provider' } })
-  tree = app.refresh()
-  assert.ok(walk(tree).some((n) => n.props && n.props.className === 'rs-dirty-dot'))
-  assert.ok(textOf(tree).includes('保存（有未保存更改）'))
-  assert.ok(textOf(tree).includes('已把 计划、执行 切到 Third'))
-  assert.equal(walk(tree).filter((n) => n.type === 'select').length, 7)
-  await walk(tree).find((n) => n.type === 'button' && textOf(n).includes('保存（有未保存更改）')).props.onClick()
-  await new Promise((r) => setTimeout(r, 10))
-  const post = JSON.parse(calls.find((c) => c.opts && c.opts.method === 'POST').opts.body)
-  assert.equal(post.roles.plan.provider, 'third-provider')
-  assert.equal(post.roles.exec.provider, 'third-provider')
-  assert.equal(post.roles.plan.model, 'main-model')
+function roleValues(tree) {
+  return walk(tree).filter((n) => n.type === 'select' && n.props['data-shared-provider'] === undefined).map((n) => n.props.value)
 }
 
-// Selecting the provider already used by one member leaves that member's draft entry intact.
+const mixedRoles = {
+  plan: role('example-provider', 'main-model', 'high'),
+  exec: role('second-provider', 'code-model', 'low'),
+  verify: role('other-provider', 'other-model', 'high'),
+}
+const mixedCatalog = {
+  ok: true,
+  groups: [
+    ...sharedCatalog.groups,
+    { provider: 'second-provider', label: 'Second', models: [{ id: 'code-model' }, { id: 'Other-Model' }] },
+    { provider: 'third-provider', label: 'Third', models: [{ id: 'code-model' }, { id: 'other-model' }] },
+    { provider: 'limited', label: 'Limited', models: [
+      { id: 'main-model', effortsDeclared: true, efforts: [{ id: 'low' }] },
+      { id: 'code-model', effortsDeclared: true, efforts: [{ id: 'low' }] },
+      { id: 'other-model', effortsDeclared: true, efforts: [{ id: 'high' }] },
+    ] },
+  ],
+}
+
+// Three different models: offer only providers covering all exact IDs, even across duplicate catalog entries.
+{
+  const payload = makeSharedFixture(mixedRoles, mixedCatalog)
+  const calls = []
+  const app = await mountSharedPanel(payload, () => assert.fail('undeclared efforts should be retained'), calls)
+  let tree = app.tree
+  const select = sharedSelect(tree)
+  assert.ok(select, 'different model IDs must still expose a global provider switch')
+  assert.equal(walk(tree).filter((n) => n.type === 'select').length, 7)
+  assert.match(textOf(sharedCard(tree)), /供应商混用/)
+  assert.equal(select.props.value, '')
+  assert.equal(select.props.children[0].props.disabled, true)
+  assert.deepEqual(select.props.children.map((o) => o.props.value).sort(), ['', 'limited', 'third-provider'])
+  select.props.onChange({ target: { value: 'second-provider' } })
+  assert.deepEqual(roleValues(app.refresh()), roleValues(tree), 'a partial match must not change any role')
+  select.props.onChange({ target: { value: 'third-provider' } })
+  tree = app.refresh()
+  assert.equal(sharedSelect(tree).props.value, 'third-provider')
+  assert.deepEqual(roleValues(tree), ['third-provider::main-model', 'high', 'third-provider::code-model', 'low', 'third-provider::other-model', 'high'])
+  assert.ok(walk(tree).some((n) => n.props && n.props.className === 'rs-dirty-dot'))
+  assert.ok(textOf(tree).includes('保存（有未保存更改）'))
+  assert.ok(textOf(tree).includes('已把 计划、执行、验收 切到 Third'))
+  assert.equal(calls.some((c) => c.opts.method === 'POST'), false)
+  await walk(tree).find((n) => n.type === 'button' && textOf(n).includes('保存（有未保存更改）')).props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  const posts = calls.filter((c) => c.opts.method === 'POST')
+  assert.equal(posts.length, 1)
+  assert.deepEqual(JSON.parse(posts[0].opts.body), { action: 'save', roles: {
+    plan: role('third-provider', 'main-model', 'high'),
+    exec: role('third-provider', 'code-model', 'low'),
+    verify: role('third-provider', 'other-model', 'high'),
+  } })
+  assert.equal(walk(app.refresh()).some((n) => n.props.className === 'rs-dirty-dot'), false)
+}
+
+// A single global change also updates a role already using the selected provider.
 {
   const payload = makeSharedFixture({ plan: role('example-provider', 'main-model'), exec: role('second-provider', 'main-model'), verify: role('third-provider', 'main-model') })
   const calls = []
   const app = await mountSharedPanel(payload, () => true, calls)
   sharedSelect(app.tree).props.onChange({ target: { value: 'third-provider' } })
   const tree = app.refresh()
-  assert.ok(textOf(tree).includes('已把 计划、执行 切到 Third'))
-  assert.equal(textOf(tree).includes('计划、执行、验收 切到'), false)
+  assert.ok(textOf(tree).includes('已把 计划、执行、验收 切到 Third'))
+  assert.equal(roleValues(tree).filter((value) => value.startsWith('third-provider::')).length, 3)
   await walk(tree).find((n) => n.type === 'button' && textOf(n).includes('保存（有未保存更改）')).props.onClick()
   await new Promise((r) => setTimeout(r, 10))
   const post = JSON.parse(calls.find((c) => c.opts && c.opts.method === 'POST').opts.body)
+  assert.equal(post.roles.plan.provider, 'third-provider')
+  assert.equal(post.roles.exec.provider, 'third-provider')
   assert.equal(post.roles.verify.provider, 'third-provider')
 }
 
-// Identical provider groups show labels and the current candidate selection.
+// Identical providers show the one global candidate selection.
 {
   const app = await mountSharedPanel(makeSharedFixture({ plan: role('example-provider', 'main-model'), exec: role('example-provider', 'main-model'), verify: role('example-provider', 'main-model') }))
   assert.ok(textOf(sharedCard(app.tree)).includes('计划、执行、验收 · 当前供应商 Example'))
   assert.equal(sharedSelect(app.tree).props.value, 'example-provider')
 }
 
-// Model matching is exact and inherit or empty models do not join a group.
+// A missing model blocks the whole operation, even when the other two roles use the same model.
 {
-  const app = await mountSharedPanel(makeSharedFixture({ plan: role('example-provider', 'Main-Model'), exec: role('second-provider', 'main-model'), verify: role('example-provider', '') }))
-  assert.equal(walk(app.tree).some((n) => n.props && n.props['data-shared-provider'] !== undefined), false)
+  for (const verify of [role(), role('example-provider', ''), role('inherit', 'main-model')]) {
+    const app = await mountSharedPanel(makeSharedFixture({ plan: role('example-provider', 'main-model'), exec: role('second-provider', 'main-model'), verify }))
+    assert.equal(sharedSelect(app.tree), undefined)
+    assert.match(textOf(sharedCard(app.tree)), /验收.*选择.*模型/)
+  }
 }
 
-// One candidate already used by everyone is informational, while zero candidates give a refresh hint.
+// Missing joint coverage explains the block; one model edit can unlock the global switch.
 {
+  const noCommon = { ok: true, groups: [
+    { provider: 'example-provider', label: 'Example', models: [{ id: 'main-model' }] },
+    { provider: 'second-provider', label: 'Second', models: [{ id: 'main-model' }] },
+    { provider: 'third-provider', label: 'Third', models: [{ id: 'main-model' }] },
+    { provider: 'other-provider', label: 'Other', models: [{ id: 'other-model' }] },
+  ] }
+  const split = await mountSharedPanel(makeSharedFixture({ plan: role('example-provider', 'main-model'), exec: role('second-provider', 'main-model'), verify: role('other-provider', 'other-model') }, noCommon))
+  assert.match(textOf(sharedCard(split.tree)), /无共同供应商.*刷新模型列表/)
+  assert.equal(sharedSelect(split.tree), undefined)
+  const verifyModel = walk(split.tree).filter((n) => n.type === 'select')[4]
+  verifyModel.props.onChange({ target: { value: 'third-provider::main-model' } })
+  assert.ok(sharedSelect(split.refresh()))
+
   const only = { ok: true, groups: [{ provider: 'solo', label: 'Solo', models: [{ id: 'main-model' }] }] }
-  const app = await mountSharedPanel(makeSharedFixture({ plan: role('solo', 'main-model'), exec: role('solo', 'main-model'), verify: role() }, only))
-  assert.ok(textOf(app.tree).includes('仅此一家'))
-  assert.equal(sharedSelect(app.tree), undefined)
-  const empty = await mountSharedPanel(makeSharedFixture({ plan: role('gone', 'main-model'), exec: role('gone', 'main-model'), verify: role() }, { ok: true, groups: [{ provider: 'x', models: [{ id: 'other-model' }] }] }))
-  assert.ok(textOf(empty.tree).includes('无可用供应商，请刷新模型列表'))
-  assert.equal(sharedSelect(empty.tree), undefined)
+  const one = await mountSharedPanel(makeSharedFixture({ plan: role('solo', 'main-model'), exec: role('gone', 'main-model'), verify: role('solo', 'main-model') }, only))
+  sharedSelect(one.tree).props.onChange({ target: { value: 'solo' } })
+  assert.ok(textOf(one.refresh()).includes('仅此一家'))
+  assert.equal(sharedSelect(one.tree), undefined)
 }
 
 // Incompatible declared efforts are confirmed before mutation. Compatible and undeclared efforts are retained.
 {
   let confirmation = ''
-  const payload = makeSharedFixture({ plan: role('example-provider', 'main-model', 'high'), exec: role('example-provider', 'main-model', 'low'), verify: role() })
+  const payload = makeSharedFixture(mixedRoles, mixedCatalog)
   const app = await mountSharedPanel(payload, (msg) => { confirmation = msg; return false })
-  sharedSelect(app.tree).props.onChange({ target: { value: 'second-provider' } })
+  const before = roleValues(app.tree)
+  sharedSelect(app.tree).props.onChange({ target: { value: 'limited' } })
   assert.ok(confirmation.includes('计划 high'))
-  let rejectedTree = app.refresh()
+  assert.doesNotMatch(confirmation, /执行|验收/)
+  const rejectedTree = app.refresh()
+  assert.deepEqual(roleValues(rejectedTree), before)
+  assert.equal(sharedSelect(rejectedTree).props.value, '')
   assert.equal(walk(rejectedTree).some((n) => n.props && n.props.className === 'rs-dirty-dot'), false)
   assert.equal(textOf(rejectedTree).includes('已把'), false)
   const accepted = await mountSharedPanel(payload, () => true)
-  sharedSelect(accepted.tree).props.onChange({ target: { value: 'second-provider' } })
+  sharedSelect(accepted.tree).props.onChange({ target: { value: 'limited' } })
   const acceptedTree = accepted.refresh()
   assert.ok(textOf(acceptedTree).includes('档位已重置为默认'))
-  const planCard = walk(acceptedTree).find((n) => n.type === 'div' && n.props && n.props.className === 'rs-card' && textOf(n).startsWith('计划'))
-  const execCard = walk(acceptedTree).find((n) => n.type === 'div' && n.props && n.props.className === 'rs-card' && textOf(n).startsWith('执行'))
-  assert.equal(walk(planCard).filter((n) => n.type === 'select')[1].props.value, 'default')
-  assert.equal(walk(execCard).filter((n) => n.type === 'select')[1].props.value, 'low')
-  const undeclared = await mountSharedPanel(payload, () => { throw new Error('confirm should not be called') })
-  sharedSelect(undeclared.tree).props.onChange({ target: { value: 'third-provider' } })
-  const undeclaredTree = undeclared.refresh()
-  assert.ok(textOf(undeclaredTree).includes('已把'))
-  const undeclaredPlan = walk(undeclaredTree).find((n) => n.type === 'div' && n.props && n.props.className === 'rs-card' && textOf(n).startsWith('计划'))
-  assert.equal(walk(undeclaredPlan).filter((n) => n.type === 'select')[1].props.value, 'high')
+  assert.deepEqual(roleValues(acceptedTree), ['limited::main-model', 'default', 'limited::code-model', 'low', 'limited::other-model', 'high'])
 }
+
+console.log('panel-tabs.test.mjs PASS')

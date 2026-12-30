@@ -9,8 +9,9 @@ import { createStore, ROLE_DEFS } from '../lib/store.js'
 
 function personaOf(preset) {
   const row = preset.plugins.find((r) => r && r.id === 'persona')
-  assert.ok(row && row.config && typeof row.config.text === 'string', preset.id + ' has persona row')
-  return row.config.text
+  const text = row && row.config && (row.config.prefix || row.config.text)
+  assert.ok(typeof text === 'string', preset.id + ' has persona row')
+  return text
 }
 
 // 1. Bundled orchestrator main prompt: bounded sizing + fast verification absorbed, root hard rules intact

@@ -19,9 +19,12 @@ try {
     subagents: {
       async startActivation(spec) {
         calls.push(spec)
+        const report = spec.agentPreset === 'orch-verify'
+          ? 'VERDICT: PASS\nFINAL REPORT #' + calls.length
+          : 'STATUS: ready\nFILES: none\nFINAL REPORT #' + calls.length
         return {
           name: 'agent-test-' + calls.length,
-          result: Promise.resolve(completedResult('FINAL REPORT #' + calls.length)),
+          result: Promise.resolve(completedResult(report)),
           async dispose() {},
         }
       },
@@ -56,7 +59,7 @@ try {
   assert.ok(calls[0].prompt[0].text.includes('EXECUTION CONTRACT'), 'prompt includes fresh-worker execution contract')
   assert.match(calls[0].prompt[0].text, /ignore any "Shared task planning"/i, 'contract counters Timeline ID chase')
   // default inherit + default effort follows current parent route, plus maxTokens cap
-  assert.deepEqual(calls[0].agentOptions, { provider: 'example-provider', model: 'example-model', maxTokens: 32768 })
+  assert.deepEqual(calls[0].agentOptions, { provider: 'example-provider', model: 'example-model', reasoningEffort: undefined, maxTokens: 32768 })
 
   const cfgFile = path.join(dir, 'roles.json')
   const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
@@ -66,7 +69,7 @@ try {
   const r2 = await registered[1].execute({ description: 'exec task', prompt: 'implement slice 1', name: 'exec-s1' }, { agent: parent })
   assert.equal(r2.kind, 'completed')
   assert.equal(calls[1].agentPreset, 'orch-exec')
-  assert.equal(calls[1].name, undefined, 'caller delivery uses auto catalog name so retries never collide on reserved names')
+  assert.equal(calls[1].name, 'exec-s1', 'caller supplied worker name reaches startActivation')
   assert.equal(calls[1].label, 'exec task', 'label preserved for UI display')
   assert.deepEqual(calls[1].agentOptions, { provider: 'second-provider', model: 'second-model', reasoningEffort: 'low', maxTokens: 32768 })
 
@@ -76,7 +79,7 @@ try {
   fs.writeFileSync(cfgFile, JSON.stringify(raw2, null, 2), 'utf8')
   await registered[2].execute({ description: 'verify task', prompt: 'run tests' }, { agent: parent })
   assert.equal(calls[2].agentPreset, 'orch-verify')
-  assert.deepEqual(calls[2].agentOptions, { provider: 'second-provider', model: 'verify-model', maxTokens: 32768 })
+  assert.deepEqual(calls[2].agentOptions, { provider: 'second-provider', model: 'verify-model', reasoningEffort: undefined, maxTokens: 32768 })
 
   // Merged verify tool with optional mode parameter sharing verify's model & effort settings
   assert.deepEqual(registered[2].parameters.properties.mode.enum, ['verify', 'reverse'])
@@ -124,12 +127,12 @@ try {
     await new Promise((r) => setTimeout(r, 20))
     assert.equal(concurrentStarts.length, 2, 'both subagent_exec calls start concurrently without waiting for each other')
     assert.equal(finished1 || finished2, false, 'execute calls stay pending until worker result settles')
-    deferreds[1](completedResult('B report done'))
+    deferreds[1](completedResult('STATUS: ready\nFILES: none\nB report done'))
     const rB = await p2
     assert.equal(finished2, true)
     assert.equal(finished1, false, 'slice A still pending independently')
     assert.ok(rB.text.includes('B report done'))
-    deferreds[0](completedResult('A report done'))
+    deferreds[0](completedResult('STATUS: ready\nFILES: none\nA report done'))
     const rA = await p1
     assert.ok(rA.text.includes('A report done'))
   }
@@ -159,7 +162,7 @@ try {
               async dispose() {},
             }
           }
-          return { name: 'flaky-2', result: Promise.resolve(completedResult('recovered final report')), async dispose() {} }
+          return { name: 'flaky-2', result: Promise.resolve(completedResult('STATUS: ready\nFILES: none\nrecovered final report')), async dispose() {} }
         },
       },
     }
@@ -228,7 +231,7 @@ try {
     assert.equal(parseWorkerReceipt('VERDICT: FAIL\nFILES: none\nrepro...', 'verify').kind, 'error')
     assert.equal(parseWorkerReceipt('VERDICT: BLOCKED\nFILES: none', 'verify').kind, 'error')
     assert.equal(parseWorkerReceipt('VERDICT: PASS\nFILES: none', 'verify').kind, 'completed')
-    assert.equal(parseWorkerReceipt('plain report without receipt', 'exec').kind, 'completed', 'missing receipt is lenient (completed)')
+    assert.equal(parseWorkerReceipt('plain report without receipt', 'exec').kind, 'error', 'missing receipt is a business failure')
 
     const mkKeepDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-receipt-'))
     try {
