@@ -150,3 +150,39 @@ test('orchestrator persona has one canonical prompt field without a duplicate al
   assert.ok(config.prefix.includes('Bounded sizing, batching and dispatch discipline'))
   assert.ok(config.prefix.includes('Verification modes'))
 })
+
+test('tools/change handler does not re-enter syncAll (runaway recursion guard)', () => {
+  const handlers = new Map()
+  let restrictCalls = 0
+  let getAllCalls = 0
+  const visibleFor = () => {
+    getAllCalls += 1
+    return ['subagent_plan', 'subagent_exec', 'subagent_verify', 'read', 'cua_run_code', (getAllCalls % 2 ? 'flip-a' : 'flip-b')].map((name) => ({ name }))
+  }
+  const session = { header: { agentPreset: 'orchestrator', delegationDepth: 0 } }
+  const agent = {
+    id: 'recursion-root',
+    session,
+    ctx: {
+      get: (service) => service === 'agentPresets' ? { composedPreset: () => 'orchestrator' } : undefined,
+      tools: {
+        getAll: visibleFor,
+        restrict(filter) {
+          restrictCalls += 1
+          if (restrictCalls > 100) throw new Error('runaway recursion')
+          handlers.get('tools/change')?.()
+          return () => {}
+        },
+      },
+    },
+  }
+  const ctx = {
+    on(event, fn) { handlers.set(event, fn) },
+    effect() {},
+    tools: { getAll: () => visibleFor() },
+    agents: { list: () => [agent] },
+  }
+  assert.doesNotThrow(() => installGuard(ctx))
+  assert.doesNotThrow(() => handlers.get('tools/change')?.())
+  assert.ok(restrictCalls <= 6, 'expected bounded restrict calls, got ' + restrictCalls)
+})

@@ -453,14 +453,19 @@ window.__ModuleLoader__.load({
             let control
             if (missing.length) control = h('div', { className: 'rs-note' }, missing.map(function (member) { return member.def.label }).join('、') + '需先选择固定供应商和模型，才能统一供应商。')
             else if (!candidates.length) control = h('div', { className: 'rs-note' }, '无共同供应商可同时提供三个角色当前模型；刷新模型列表或调整模型后再试。')
-            else if (candidates.length === 1 && currentCandidate) control = h('div', { className: 'rs-note' }, '仅此一家')
             else {
-              const options = []
-              if (!currentCandidate) options.push(h('option', { key: 'placeholder', value: '', disabled: true }, '选择供应商切换三个角色…'))
-              candidates.forEach(function (candidate) {
-                options.push(h('option', { key: candidate.provider, value: candidate.provider }, candidate.label + ' (' + candidate.provider + ') · 应用于三个角色'))
-              })
-              control = h('select', { className: 'rs-select', 'data-shared-provider': 'global', value: currentCandidate ? currentCandidate.provider : '', onChange: function (ev) { applySharedProvider(ev.target.value) } }, options)
+              control = h('div', { className: 'rs-actions', 'data-shared-provider': 'global' }, candidates.map(function (candidate) {
+                const active = !!currentCandidate && candidate.provider === currentCandidate.provider
+                return h('button', {
+                  key: candidate.provider,
+                  type: 'button',
+                  className: 'rs-btn' + (active ? ' rs-btn-primary' : ''),
+                  'data-shared-provider': candidate.provider,
+                  disabled: active,
+                  title: '一键把计划、执行、验收三个角色切到 ' + candidate.label + '（' + candidate.provider + '），保留各角色模型',
+                  onClick: function () { applySharedProvider(candidate.provider) },
+                }, active ? '当前供应商 · ' + candidate.label : '一键统一到 ' + candidate.label)
+              }))
             }
             return [h('div', { key: 'shared-provider-global', className: 'rs-card' },
               h('div', { className: 'rs-card-head' }, h('span', { className: 'rs-title' }, '统一供应商'), h('span', { className: 'rs-tool' }, '计划 / 执行 / 验收')),

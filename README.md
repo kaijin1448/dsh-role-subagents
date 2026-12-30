@@ -1,12 +1,12 @@
 # dsh-role-subagents
 
-当前版本：0.1.10
+当前版本：0.1.12
 
 为 DeepSeek Harness「编排模式」（预设 ID `orchestrator`）的三类角色子 agent —— 计划（`subagent_plan`）、执行（`subagent_exec`）、验收（`subagent_verify`）—— 提供模型与推理档位配置面板和角色预设；正向验收与反向验收合并共用「验收」角色。
 
 ## 功能
 
-- **设置页入口**：设置左侧导航「编排模式」（`settings.section`），内含三张标签卡（Tab）：「模型设置」（默认页签：计划 / 执行 / 验收各一张卡片，分别选择模型与推理档位，也可选「跟随主会话模型」与「默认档位」，正反验收共用「验收」卡片；另有一个全局「统一供应商」入口，按三个角色当前各自模型筛出同时提供全部模型的供应商，一次切换三个角色的 provider 并保留各自 model ID；角色尚未固定 provider/model 或目录无共同供应商时清楚提示不可用；若目标模型不支持某角色当前固定档位，经确认后仅将不兼容角色重置为默认档位）、「模式说明」（三种角色分工、正向与反向验收区别、主会话默认选 `mode` 规则与谁有权指定）、「如何使用」（三步上手、可一键复制的常用话术示例、模型与档位搭配说明）。支持鼠标点击与键盘方向键切换；未保存改动时「模型设置」页签显示小圆点提示且草稿跨页签保留。
+- **设置页入口**：设置左侧导航「编排模式」（`settings.section`），内含三张标签卡（Tab）：「模型设置」（默认页签：计划 / 执行 / 验收各一张卡片，分别选择模型与推理档位，也可选「跟随主会话模型」与「默认档位」，正反验收共用「验收」卡片；另有一个全局「统一供应商」卡片，按三个角色当前各自模型筛出同时提供全部模型的供应商，每个候选供应商显示一颗「一键统一到 <供应商>」按钮，点一下即把计划 / 执行 / 验收三个角色的 provider 同时切到该供应商并保留各自 model ID（当前已统一的显示为禁用的「当前供应商 · <供应商>」）；角色尚未固定 provider/model 或目录无共同供应商时清楚提示不可用；若目标模型不支持某角色当前固定档位，经确认后仅将不兼容角色重置为默认档位）、「模式说明」（三种角色分工、正向与反向验收区别、主会话默认选 `mode` 规则与谁有权指定）、「如何使用」（三步上手、可一键复制的常用话术示例、模型与档位搭配说明）。支持鼠标点击与键盘方向键切换；未保存改动时「模型设置」页签显示小圆点提示且草稿跨页签保留。
 - **保存即生效**：配置保存在 `<DSH_HOME>/storages/dsh-role-subagents/roles.json`（也可用环境变量或插件配置指定存储目录）。保存后下一次派活立即生效，无需重启 DSH 或重开会话，不影响已在运行的子 agent。
 - **档位下拉联动**：模型与推理档位列表来自宿主实时模型目录（`llm.listModels` / `llm.resolveModelInfo`）。保存前在宿主侧校验 provider、模型和档位合法性，不合法不写入。
 - **自包含预设与工具装配**：插件加载时运行时自动完成三件配套的事——
@@ -66,8 +66,8 @@ dsh plugin --profile <profile> add git+https://github.com/kaijin1448/dsh-role-su
 - 路由口径：旧实现省略档位后被宿主补回父会话档位；现与原生 `tool-subagent` 一样显式写入 `reasoningEffort: undefined`，恢复模型默认档位语义。
 - 重试与命名：401 不再归类为瞬时故障；调用方 `name` 正式传入 `startActivation`，自动重试追加短后缀避免目录重名。
 - 提示词维护：宿主 `dsh-persona` 使用 `prefix || text`，旧配置保存两份相同内容；现只保留 `prefix` 单一来源，避免重复维护和误判为双份注入。
-- 安装混装：本机 generation 的代码与 `package.json` / `generation.json` 版本统一为 0.1.10，并同步静态 `orchestrator` 守卫和 persona 配置。
-- 子代理结算挂死：DSH 0.16.0 偶发子会话完成后 `activation.result` 不结算、宿主事件循环停摆（超时也不触发）；`runOneActivation` 给结果多挂一层 `then` 让 `await` 续体晚一个微任务恢复，实测 5/5 通过。
+- 安装混装：本机 generation 的代码与 `package.json` / `generation.json` 版本统一为 0.1.12，并同步静态 `orchestrator` 守卫和 persona 配置。
+- 守卫无限递归（卡死根因）：`tools/change` 回调里 `syncAll()` → `syncMask()` → `restrict()` / `getAll()` 会同步再触发 `tools/change`，形成无限递归（实测栈深 2600+ 帧），占满 harness 事件循环，表现为子会话完成后没有 `tool/result`、超时计时器不触发、新请求 `Failed to fetch`；现给 `syncAll` 加 `syncingAll` 重入保护，并把 `tools/change` 触发的同步延后一拍（`setTimeout 0`），避免在宿主 `tools.getAll()` 的 `callRoot` 窗口内重入根工具表（否则宿主抛 `ToolCompositionError`、回合直接报错）。
 
 ```bash
 npm run check
